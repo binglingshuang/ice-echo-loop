@@ -1,0 +1,515 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="UTF-8" />
+<meta name="viewport" content="width=device-width, initial-scale=1.0" />
+<title>EchoLoop · 移动端精听播放器 Mock</title>
+<link rel="stylesheet" href="https://miaoda.feishu.cn/fonts/css2?family=Inter:wght@300;400;500;600;700&family=Noto+Sans+SC:wght@300;400;500;700&display=swap">
+<script src="https://fastly.jsdelivr.net/npm/@tailwindcss/browser@4"></script>
+<script src="https://fastly.jsdelivr.net/npm/lucide@0.469.0/dist/umd/lucide.min.js"></script>
+<style>
+  :root{
+    --bg:#0E1015; --panel:#161922; --card:#1E222D; --elev:#232838;
+    --line:rgba(255,255,255,.08); --line-soft:rgba(255,255,255,.05);
+    --text:#E8EAF0; --text-2:#A6ACBE; --muted:#6F778B;
+    --accent:#6366F1; --accent-2:#38BDF8; --warn:#F59E0B;
+    --cue-size:16px;
+  }
+  *{box-sizing:border-box;-webkit-tap-highlight-color:transparent}
+  html,body{min-height:100%}
+  body{
+    margin:0;color:var(--text);font-size:13px;line-height:1.5;
+    font-family:"Inter","Noto Sans SC","PingFang SC","Microsoft YaHei",system-ui,sans-serif;
+    font-variant-numeric:tabular-nums;-webkit-font-smoothing:antialiased;
+    background:
+      radial-gradient(900px 700px at 20% 0%,rgba(99,102,241,.14),transparent 60%),
+      radial-gradient(700px 600px at 90% 100%,rgba(56,189,248,.08),transparent 60%),
+      #080A0E;
+    min-height:100vh;display:flex;align-items:center;justify-content:center;gap:56px;padding:36px;flex-wrap:wrap;
+  }
+  button{font-family:inherit;border:0;background:none;color:inherit;cursor:pointer;padding:0}
+  .num{font-variant-numeric:tabular-nums;font-feature-settings:"tnum" 1}
+
+  /* ===== 说明区 ===== */
+  .caption{max-width:300px;color:var(--muted);font-size:12px;line-height:1.9}
+  .caption h1{font-size:20px;color:#F2F4FA;margin:0 0 6px;font-weight:600;letter-spacing:.3px}
+  .caption h1 span{color:var(--accent-2)}
+  .caption .tag{display:inline-block;font-size:10.5px;letter-spacing:.12em;text-transform:uppercase;
+      color:#9BA3B8;border:1px solid var(--line);border-radius:999px;padding:2px 9px;margin-bottom:14px}
+  .caption ul{padding-left:16px;margin:10px 0}
+  .caption li{margin-bottom:4px}
+  .caption b{color:#C7CBD8;font-weight:500}
+
+  /* ===== 手机外框 ===== */
+  .phone{
+    position:relative;width:390px;height:844px;border-radius:44px;overflow:hidden;
+    background:var(--bg);border:1px solid rgba(255,255,255,.14);
+    box-shadow:0 40px 80px -40px rgba(0,0,0,.95),0 0 0 8px rgba(255,255,255,.03),inset 0 0 0 1px rgba(255,255,255,.05);
+    display:flex;flex-direction:column;flex:0 0 auto;
+  }
+
+  /* 状态栏 */
+  .statusbar{height:44px;flex:0 0 44px;display:flex;align-items:center;justify-content:space-between;
+      padding:0 22px;font-size:12px;font-weight:600;color:#EDEFF5}
+  .statusbar .right{display:flex;align-items:center;gap:5px}
+  .statusbar svg{width:14px;height:14px}
+
+  /* 顶栏 */
+  .header{height:44px;flex:0 0 44px;display:flex;align-items:center;gap:10px;padding:0 12px}
+  .hbtn{width:32px;height:32px;border-radius:10px;display:grid;place-items:center;color:var(--text-2)}
+  .hbtn:active{background:rgba(255,255,255,.08)}
+  .hbtn svg{width:18px;height:18px}
+  .htitle{flex:1;min-width:0;text-align:center}
+  .htitle .t{display:block;font-size:12.5px;font-weight:500;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+  .htitle .s{display:block;font-size:9.5px;color:var(--muted);letter-spacing:.04em}
+
+  /* 视频区 */
+  .stage{position:relative;margin:0 12px;aspect-ratio:16/9;border-radius:14px;overflow:hidden;
+      border:1px solid var(--line);background:#0A0C11;flex:0 0 auto}
+  .scene{position:absolute;inset:0}
+  .scene.video{background:
+      radial-gradient(80% 70% at 50% 0%,rgba(99,102,241,.26),transparent 62%),
+      linear-gradient(180deg,#11141D,#0A0C11 72%)}
+  .grid{position:absolute;inset:0;opacity:.3;
+      background-image:linear-gradient(rgba(255,255,255,.04) 1px,transparent 1px),
+                       linear-gradient(90deg,rgba(255,255,255,.04) 1px,transparent 1px);
+      background-size:44px 44px;mask-image:radial-gradient(70% 70% at 50% 40%,#000,transparent 88%)}
+  .ted{position:absolute;left:12px;top:10px;background:#E62B1E;color:#fff;font-weight:700;font-size:9px;
+      letter-spacing:.12em;padding:1px 5px;border-radius:3px}
+  .res{position:absolute;right:12px;top:11px;font-size:8.5px;letter-spacing:.14em;color:rgba(255,255,255,.45)}
+  .figure{position:absolute;left:50%;bottom:27%;transform:translateX(-50%);width:112px;height:126px}
+  .figure .head{position:absolute;left:50%;top:0;width:28px;height:34px;transform:translateX(-50%);
+      border-radius:50% 50% 44% 44%;background:linear-gradient(180deg,#2A3145,#1A1F2C)}
+  .figure .body{position:absolute;left:50%;bottom:0;width:112px;height:88px;transform:translateX(-50%);
+      border-radius:38px 38px 8px 8px;background:linear-gradient(180deg,#242B3C,#141821 78%)}
+  .figure .rim{position:absolute;left:50%;bottom:0;width:130px;height:100px;transform:translateX(-50%);
+      background:radial-gradient(closest-side,rgba(99,102,241,.22),transparent 72%);filter:blur(6px)}
+  .floor{position:absolute;left:0;right:0;bottom:0;height:32%;background:linear-gradient(180deg,transparent,rgba(0,0,0,.55))}
+  .subs{position:absolute;left:10px;right:10px;bottom:10px;text-align:center;pointer-events:none}
+  .subs .pane{display:inline-block;padding:4px 9px;border-radius:8px;background:rgba(8,10,14,.55);
+      backdrop-filter:blur(6px);border:1px solid rgba(255,255,255,.06);max-width:100%}
+  .subs .en{font-size:12px;line-height:1.4;color:#F2F5FC;font-weight:500;
+      text-shadow:0 1px 10px rgba(0,0,0,.8);display:block}
+  .subs .zh{font-size:10.5px;color:rgba(226,231,243,.7);display:block;margin-top:2px}
+  body[data-mode="en"] .subs .zh{display:none}
+  body[data-mode="zh"] .subs .en{display:none}
+  body[data-mode="blind"] .subs .en,
+  body[data-mode="blind"] .subs .zh{filter:blur(6px)}
+
+  /* 控制区 */
+  .controls{flex:0 0 auto;padding:10px 16px 4px}
+  .time-row{display:flex;align-items:center;justify-content:space-between;font-size:10.5px;color:var(--muted);margin-bottom:5px}
+  .time-row .cur{color:var(--text);font-weight:600}
+  .time-row .ab{color:#7DD3FC;font-size:10px}
+  .bar{position:relative;height:20px;display:flex;align-items:center}
+  .bar .rail{position:relative;width:100%;height:5px;border-radius:99px;background:rgba(255,255,255,.10)}
+  .bar .fill{position:absolute;inset:0 auto 0 0;width:39%;border-radius:99px;
+      background:linear-gradient(90deg,var(--accent-2),var(--accent));box-shadow:0 0 12px rgba(99,102,241,.6)}
+  .bar .knob{position:absolute;top:50%;width:11px;height:11px;border-radius:50%;background:#fff;
+      transform:translate(-50%,-50%);box-shadow:0 0 0 3px rgba(99,102,241,.28)}
+  .bar .abrange{position:absolute;top:-3px;height:11px;border-radius:3px;display:none;
+      background:rgba(56,189,248,.2);border-left:2px solid #38BDF8;border-right:2px solid #38BDF8}
+  .bar .abrange.on{display:block}
+
+  .transport{display:flex;align-items:center;justify-content:space-between;padding:4px 2px 0}
+  .tbtn{width:44px;height:44px;border-radius:50%;display:grid;place-items:center;color:var(--text-2)}
+  .tbtn svg{width:19px;height:19px}
+  .tbtn:active{background:rgba(255,255,255,.07)}
+  .play{width:54px;height:54px;border-radius:50%;display:grid;place-items:center;color:#fff;
+      background:linear-gradient(145deg,#7C7FF5,#4F52D9);
+      box-shadow:0 10px 26px -8px rgba(99,102,241,.85),inset 0 1px 0 rgba(255,255,255,.25)}
+  .play svg{width:22px;height:22px}
+  .play .i-pause{display:none}
+  .play.playing .i-play{display:none}
+  .play.playing .i-pause{display:block}
+  .side{display:flex;flex-direction:column;align-items:center;gap:1px;width:44px}
+  .side .lb{font-size:8.5px;color:var(--muted);letter-spacing:.02em}
+  .side.on{color:#C7C9FF}
+  .side.on .lb{color:#A5B4FC}
+
+  /* 精听参数行 */
+  .pills{display:flex;gap:5px;padding:8px 16px 10px;overflow-x:auto;scrollbar-width:none}
+  .pills::-webkit-scrollbar{display:none}
+  .pill{flex:0 0 auto;display:flex;align-items:center;gap:5px;height:26px;padding:0 8px;border-radius:8px;
+      border:1px solid var(--line-soft);background:rgba(255,255,255,.03);color:var(--text-2);font-size:11px;transition:.15s}
+  .pill svg{width:12px;height:12px}
+  .pill.on{background:rgba(99,102,241,.16);border-color:rgba(99,102,241,.45);color:#C7C9FF}
+  .pill b{color:#fff;font-weight:600}
+
+  /* 字幕面板 */
+  .sheet{flex:1;min-height:0;display:flex;flex-direction:column;background:var(--panel);
+      border-top:1px solid var(--line);border-radius:18px 18px 0 0;margin-top:2px;overflow:hidden}
+  .sheet-head{flex:0 0 auto;padding:8px 12px 8px}
+  .grab{width:34px;height:3px;border-radius:3px;background:rgba(255,255,255,.16);margin:0 auto 9px}
+  .sh-row{display:flex;align-items:center;gap:8px}
+  .sheet-title{font-size:11.5px;font-weight:600;color:var(--text-2)}
+  .count{font-size:9.5px;color:var(--muted);border:1px solid var(--line);border-radius:4px;padding:0 4px}
+  .segs{display:flex;margin-left:auto;padding:2px;gap:1px;border-radius:8px;background:rgba(0,0,0,.28);border:1px solid var(--line-soft)}
+  .segs button{height:21px;padding:0 7px;border-radius:6px;font-size:10px;color:var(--muted)}
+  .segs button.on{background:rgba(255,255,255,.10);color:var(--text)}
+  .fbtn{width:24px;height:24px;border-radius:6px;display:grid;place-items:center;color:var(--muted);
+      border:1px solid var(--line-soft)}
+  .fbtn svg{width:12px;height:12px}
+
+  .banner{display:none;align-items:center;gap:6px;margin:0 12px 6px;padding:5px 8px;border-radius:7px;
+      background:rgba(245,158,11,.08);border:1px solid rgba(245,158,11,.2);color:#E8C27C;font-size:10px}
+  .banner svg{width:12px;height:12px}
+  body[data-mode="blind"] .banner{display:flex}
+
+  .clist{position:relative;flex:1;min-height:0;overflow-y:auto;padding:0 8px 14px;-webkit-overflow-scrolling:touch;scroll-behavior:smooth}
+  .clist::-webkit-scrollbar{width:0}
+  .cue{position:relative;padding:9px 10px 9px 13px;border-radius:10px;border:1px solid transparent;
+      margin-bottom:2px;transition:.15s}
+  .cue .cbar{position:absolute;left:0;top:50%;transform:translateY(-50%);width:2px;height:0;border-radius:2px;
+      background:linear-gradient(180deg,var(--accent-2),var(--accent));transition:height .18s}
+  .cue.active{background:linear-gradient(90deg,rgba(99,102,241,.17),rgba(99,102,241,.03) 75%,transparent);
+      border-color:rgba(99,102,241,.25)}
+  .cue.active .cbar{height:62%}
+  .cue-top{display:flex;align-items:center;gap:6px;margin-bottom:1px}
+  .cue-time{font-size:9.5px;color:var(--muted)}
+  .cue.active .cue-time{color:#A5B4FC}
+  .cue-x{margin-left:auto;display:flex;gap:2px}
+  .cue-x button{width:24px;height:24px;display:grid;place-items:center;color:var(--muted);border-radius:6px}
+  .cue-x svg{width:13px;height:13px}
+  .cue-x .starred{color:var(--warn)}
+  .cue-x .starred svg{fill:currentColor}
+  .cue-en{display:block;font-size:var(--cue-size);line-height:1.4;color:#DDE1EC;transition:filter .18s}
+  .cue.active .cue-en{color:#F5F7FF}
+  .cue-zh{display:block;font-size:calc(var(--cue-size) - 4px);line-height:1.45;color:#8A91A4;margin-top:1px;transition:filter .18s}
+  body[data-mode="en"] .cue-zh{display:none}
+  body[data-mode="zh"] .cue-en{display:none}
+  body[data-mode="blind"] .cue-en,
+  body[data-mode="blind"] .cue-zh{filter:blur(4.5px)}
+  body[data-mode="blind"] .cue.peek .cue-en,
+  body[data-mode="blind"] .cue.peek .cue-zh{filter:blur(0)}
+
+  .foot{flex:0 0 auto;padding:7px 14px 20px;border-top:1px solid var(--line-soft);display:flex;align-items:center;
+      gap:6px;font-size:9.5px;color:var(--muted);background:rgba(0,0,0,.14)}
+  .foot .dot{width:3px;height:3px;border-radius:50%;background:#3D4457}
+
+  .toast{position:absolute;left:50%;bottom:96px;transform:translate(-50%,10px);padding:7px 12px;border-radius:9px;
+      background:rgba(35,40,56,.96);border:1px solid var(--line);font-size:11px;color:var(--text);
+      opacity:0;pointer-events:none;transition:.2s;z-index:20;white-space:nowrap;max-width:86%;overflow:hidden;text-overflow:ellipsis}
+  .toast.show{opacity:1;transform:translate(-50%,0)}
+
+  @media (max-width:900px){
+    body{gap:28px;padding:20px}
+    .caption{order:2}
+  }
+</style>
+</head>
+<body data-mode="both">
+
+<div class="phone">
+  <!-- 状态栏 -->
+  <div class="statusbar">
+    <span class="num">9:41</span>
+    <div class="right">
+      <i data-lucide="signal"></i>
+      <i data-lucide="wifi"></i>
+      <i data-lucide="battery-full"></i>
+    </div>
+  </div>
+
+  <!-- 顶栏 -->
+  <div class="header">
+    <button class="hbtn" data-toast="返回素材库"><i data-lucide="chevron-left"></i></button>
+    <div class="htitle">
+      <span class="t">TED_Talk_How_to_Speak</span>
+      <span class="s">本地素材 · 10 句字幕</span>
+    </div>
+    <button class="hbtn" id="viewBtn" data-toast="切换：视频 / 纯音频波形"><i data-lucide="video"></i></button>
+  </div>
+
+  <!-- 画面 -->
+  <div class="stage">
+    <div class="scene video">
+      <div class="grid"></div>
+      <div class="ted">TED</div>
+      <div class="res">1080p</div>
+      <div class="figure"><div class="rim"></div><div class="head"></div><div class="body"></div></div>
+      <div class="floor"></div>
+      <div class="subs">
+        <div class="pane">
+          <span class="en" id="ovEn">I'm going to give you some tips, and I hope they'll be useful.</span>
+          <span class="zh" id="ovZh">我会给你们一些建议，希望它们真的有用。</span>
+        </div>
+      </div>
+    </div>
+  </div>
+
+  <!-- 控制区 -->
+  <div class="controls">
+    <div class="time-row">
+      <span><span class="cur" id="cur">01:24.5</span> / <span id="dur">03:36.0</span></span>
+      <span class="ab" id="abRead">A— · B—</span>
+    </div>
+    <div class="bar" id="bar">
+      <div class="rail">
+        <span class="abrange" id="abRange"></span>
+        <span class="fill" id="fill"></span>
+        <span class="knob" id="knob"></span>
+      </div>
+    </div>
+    <div class="transport">
+      <button class="side" id="loopBtn">
+        <span class="tbtn"><i data-lucide="repeat-1"></i></span>
+        <span class="lb">单句循环</span>
+      </button>
+      <button class="tbtn" id="backBtn"><i data-lucide="rotate-ccw"></i></button>
+      <button class="play" id="playBtn">
+        <span class="i-play"><i data-lucide="play"></i></span>
+        <span class="i-pause"><i data-lucide="pause"></i></span>
+      </button>
+      <button class="tbtn" id="fwdBtn"><i data-lucide="rotate-cw"></i></button>
+      <button class="side on" id="pauseBtn">
+        <span class="tbtn"><i data-lucide="pause-circle"></i></span>
+        <span class="lb">句末暂停</span>
+      </button>
+    </div>
+  </div>
+
+  <!-- 参数胶囊 -->
+  <div class="pills">
+    <button class="pill" id="speedPill"><b>1.0x</b><span>倍速</span></button>
+    <button class="pill" id="abPill"><i data-lucide="repeat"></i><span class="abLabel">A-B 循环</span></button>
+    <button class="pill" id="volPill"><i data-lucide="volume-2"></i><span>音量</span></button>
+    <button class="pill" data-toast="原型演示：从本地加载 .srt / .vtt"><i data-lucide="captions"></i><span>加载字幕</span></button>
+  </div>
+
+  <!-- 字幕面板 -->
+  <div class="sheet">
+    <div class="sheet-head">
+      <div class="grab"></div>
+      <div class="sh-row">
+        <span class="sheet-title">字幕</span>
+        <span class="count" id="cnt">10 句</span>
+        <div class="segs" id="segs">
+          <button class="on" data-mode="both">双语</button>
+          <button data-mode="en">EN</button>
+          <button data-mode="zh">中</button>
+          <button data-mode="blind">盲听</button>
+        </div>
+        <button class="fbtn" id="fDown"><i data-lucide="minus"></i></button>
+        <button class="fbtn" id="fUp"><i data-lucide="plus"></i></button>
+      </div>
+    </div>
+
+    <div class="banner"><i data-lucide="eye-off"></i><span>盲听模式 · 点一下句子可偷看，再点播放</span></div>
+
+    <div class="clist" id="list"></div>
+
+    <div class="foot">
+      <span>点击字幕跳转播放</span>
+      <span class="dot"></span>
+      <span>长按可收藏难句</span>
+    </div>
+  </div>
+
+  <div class="toast" id="toast"></div>
+</div>
+
+<div class="caption">
+  <span class="tag">Mobile · 390 × 844</span>
+  <h1>EchoLoop <span>移动端</span></h1>
+  <p>同一套精听能力在手机上的形态：字幕列表移到下部，可滚动、自动居中，单手就能点到任意一句。</p>
+  <ul>
+    <li><b>点字幕</b>：跳到该句并开始播放</li>
+    <li><b>单句循环 / 句末暂停</b>：两种跟读模式</li>
+    <li><b>盲听</b>：文字模糊，点一下临时偷看</li>
+    <li>素材各设备独立，不做跨端同步</li>
+  </ul>
+</div>
+
+<script>
+const DURATION = 216;
+const cues = [
+  { i:1, start:3.0,  end:8.2,  en:"The human voice: it's the instrument we all play.", zh:"人类的声音，是我们每个人都会演奏的乐器。" },
+  { i:2, start:18.4, end:24.9, en:"It's the most powerful sound in the world, probably.", zh:"它大概是世界上最有力的声音。" },
+  { i:3, start:41.2, end:49.8, en:"Yet many people have trouble speaking, and they could speak well.", zh:"然而很多人不擅长表达，而他们本可以说得很好。" },
+  { i:4, start:58.6, end:66.5, en:"So here's what I want to do: I want to talk about how to speak.", zh:"所以我今天想谈的，就是如何演讲。" },
+  { i:5, start:84.5, end:93.2, en:"I'm going to give you some tips, and I hope they'll be useful.", zh:"我会给你们一些建议，希望它们真的有用。" },
+  { i:6, start:107.9,end:115.4,en:"The first thing: your speaking ability is not innate.", zh:"第一点：你的表达能力并非天生。" },
+  { i:7, start:126.3,end:133.8,en:"It can be learned, and it can be improved with practice.", zh:"它可以被学习，也可以通过练习不断提升。" },
+  { i:8, start:151.8,end:159.9,en:"Second: stop reading your slides. Nobody wants to be read to.", zh:"第二：别再念幻灯片了，没人想被念稿。" },
+  { i:9, start:175.4,end:183.1,en:"Third: end your talk with a proper closing, not a joke.", zh:"第三：用真正的结尾收束演讲，而不是一句笑话。" },
+  { i:10,start:198.7,end:208.0,en:"Thank you. And now, let's get to work.", zh:"谢谢大家。现在，我们进入正题。" }
+];
+
+const state = { t:84.5, playing:false, speed:1, loopCue:false, autoPause:true,
+                mode:'both', a:null, b:null, starred:new Set([2,8]), size:16 };
+
+const $ = s => document.querySelector(s);
+const fmt = s => {
+  s = Math.max(0, Math.min(DURATION, s));
+  const m = Math.floor(s/60), sec = s%60;
+  return String(m).padStart(2,'0') + ':' + (sec<10?'0':'') + sec.toFixed(1);
+};
+const fmtShort = s => fmt(s).slice(0,5) + '.' + Math.floor((s%1)*10);
+const activeIndex = t => { let k=0; for (let n=0;n<cues.length;n++) if (cues[n].start<=t) k=n; return k; };
+const toast = msg => { const el=$('#toast'); el.textContent=msg; el.classList.add('show');
+  clearTimeout(el._t); el._t=setTimeout(()=>el.classList.remove('show'),1700); };
+
+const list = $('#list');
+list.innerHTML = cues.map(c => `
+  <div class="cue" data-i="${c.i}">
+    <span class="cbar"></span>
+    <div class="cue-top">
+      <span class="cue-time num">${fmtShort(c.start)}</span>
+      <div class="cue-x">
+        <button data-act="star" class="${state.starred.has(c.i)?'starred':''}"><i data-lucide="star"></i></button>
+      </div>
+    </div>
+    <span class="cue-en">${c.en}</span>
+    <span class="cue-zh">${c.zh}</span>
+  </div>`).join('');
+
+let last = performance.now(), lastActive = -1, revealed = 0;
+function setPlaying(v){ state.playing=v; $('#playBtn').classList.toggle('playing',v); }
+
+function update(){
+  const pct = state.t / DURATION * 100;
+  $('#cur').textContent = fmt(state.t);
+  $('#fill').style.width = pct + '%';
+  $('#knob').style.left = pct + '%';
+  const c = cues[activeIndex(state.t)];
+  $('#ovEn').textContent = c.en;
+  $('#ovZh').textContent = c.zh;
+
+  const idx = activeIndex(state.t);
+  [...list.children].forEach((el,k)=>el.classList.toggle('active', k===idx));
+  if (idx !== lastActive){
+    const el = list.children[idx];
+    if (el && performance.now() - revealed > 1500){
+      list.scrollTo({ top: Math.max(0, el.offsetTop - list.clientHeight/2 + el.offsetHeight/2), behavior:'smooth' });
+    }
+    lastActive = idx;
+  }
+  if (state.a !== null && state.b !== null){
+    $('#abRange').style.left = (state.a/DURATION*100)+'%';
+    $('#abRange').style.width = ((state.b-state.a)/DURATION*100)+'%';
+    $('#abRead').textContent = 'A' + fmt(state.a).slice(0,5) + ' · B' + fmt(state.b).slice(0,5);
+  }
+}
+
+function tick(now){
+  const dt = Math.min(.1,(now-last)/1000); last=now;
+  if (state.playing){
+    const c = cues[activeIndex(state.t)];
+    let nt = state.t + dt*state.speed;
+    if (state.a!==null && state.b!==null && state.b>state.a && nt>=state.b) nt = state.a;
+    else if (state.loopCue && c && nt>=c.end) nt = c.start;
+    else if (nt>=DURATION){ nt=DURATION; setPlaying(false); }
+    else if (state.autoPause && c && state.t<c.end && nt>=c.end){ nt=c.end; setPlaying(false); }
+    state.t = nt; update();
+  }
+  requestAnimationFrame(tick);
+}
+requestAnimationFrame(tick);
+
+/* 播放 */
+$('#playBtn').onclick = () => setPlaying(!state.playing);
+$('#backBtn').onclick = () => { state.t=Math.max(0,state.t-3); update(); };
+$('#fwdBtn').onclick = () => { state.t=Math.min(DURATION,state.t+3); update(); };
+$('#loopBtn').onclick = () => {
+  state.loopCue = !state.loopCue;
+  $('#loopBtn').classList.toggle('on', state.loopCue);
+  toast(state.loopCue ? '单句循环已开启' : '单句循环已关闭');
+};
+$('#pauseBtn').onclick = () => {
+  state.autoPause = !state.autoPause;
+  $('#pauseBtn').classList.toggle('on', state.autoPause);
+  toast(state.autoPause ? '句末自动暂停已开启' : '句末自动暂停已关闭');
+};
+
+/* 倍速循环切换 */
+const speeds = [0.75,0.85,1,1.25];
+$('#speedPill').onclick = () => {
+  const n = speeds[(speeds.indexOf(state.speed)+1) % speeds.length];
+  state.speed = n;
+  $('#speedPill').innerHTML = '<b>' + n.toFixed(2).replace(/0$/,'') + 'x</b><span>倍速</span>';
+  toast('播放速度 ' + n + 'x');
+};
+
+/* A-B */
+let abStage = 0;
+$('#abPill').onclick = () => {
+  if (abStage===0){ state.a=state.t; state.b=null; abStage=1; toast('已设置 A 点 ' + fmt(state.a)); }
+  else if (abStage===1){ state.b=state.t; abStage=2; toast('已设置 B 点，A-B 循环生效'); }
+  else { state.a=null; state.b=null; abStage=0; toast('已清除 A-B 循环'); }
+  const on = abStage===2;
+  $('#abPill').classList.toggle('on', on);
+  $('#abRange').classList.toggle('on', on);
+  $('#abRead').textContent = state.a===null ? 'A— · B—'
+      : 'A' + fmt(state.a).slice(0,5) + ' · B' + (state.b===null ? '—' : fmt(state.b).slice(0,5));
+  update();
+};
+
+$('#volPill').onclick = () => toast('音量 62%');
+$('#viewBtn').onclick = () => toast('切换：视频 / 纯音频波形（原型示意）');
+
+/* 字幕模式 */
+$('#segs').onclick = e => {
+  const b = e.target.closest('button[data-mode]'); if (!b) return;
+  state.mode = b.dataset.mode; document.body.dataset.mode = state.mode;
+  [...$('#segs').children].forEach(x=>x.classList.toggle('on', x===b));
+  toast({both:'双语字幕',en:'仅外语',zh:'仅中文',blind:'盲听模式'}[state.mode]);
+};
+
+/* 字号 */
+$('#fUp').onclick = () => { state.size=Math.min(21,state.size+1);
+  document.documentElement.style.setProperty('--cue-size', state.size+'px'); };
+$('#fDown').onclick = () => { state.size=Math.max(13,state.size-1);
+  document.documentElement.style.setProperty('--cue-size', state.size+'px'); };
+
+/* 列表点击 */
+list.onclick = e => {
+  const row = e.target.closest('.cue'); if (!row) return;
+  const idx = [...list.children].indexOf(row);
+  const c = cues[idx];
+
+  const act = e.target.closest('button[data-act]');
+  if (act){
+    if (state.starred.has(c.i)) state.starred.delete(c.i); else state.starred.add(c.i);
+    act.classList.toggle('starred', state.starred.has(c.i));
+    toast(state.starred.has(c.i) ? '已收藏第 ' + c.i + ' 句' : '已取消收藏');
+    return;
+  }
+
+  if (state.mode === 'blind' && !row.classList.contains('peek')){
+    row.classList.add('peek');
+    revealed = performance.now();
+    setTimeout(()=>row.classList.remove('peek'), 2600);
+    toast('偷看 2.6 秒 · 再点一次播放该句');
+    return;
+  }
+  state.t = c.start; update(); setPlaying(true);
+  toast('第 ' + c.i + ' 句 · ' + fmt(c.start));
+};
+list.onscroll = () => { revealed = performance.now(); };
+
+/* 进度条点击 */
+const bar = $('#bar');
+bar.onclick = e => {
+  const r = bar.querySelector('.rail').getBoundingClientRect();
+  state.t = Math.min(1,Math.max(0,(e.clientX-r.left)/r.width)) * DURATION;
+  update();
+};
+
+/* 初始化 */
+$('#dur').textContent = fmt(DURATION);
+document.documentElement.style.setProperty('--cue-size', state.size+'px');
+lucide.createIcons();
+update();
+setTimeout(()=>{
+  const el = list.children[activeIndex(state.t)];
+  if (!el) return;
+  const top = el.offsetTop - list.clientHeight/2 + el.offsetHeight/2;
+  list.style.scrollBehavior = 'auto';
+  list.scrollTop = Math.max(0, top);
+  requestAnimationFrame(()=>{ list.style.scrollBehavior = 'smooth'; });
+}, 500);
+</script>
+</body>
+</html>
+
