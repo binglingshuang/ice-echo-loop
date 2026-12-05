@@ -1,0 +1,279 @@
+//! 数据层：SQLite 建库、幂等迁移、默认偏好与数据目录初始化。
+//!
+//! 数据库固定落在 `<appDataDir>/echoloop.db`，素材副本目录为 `<appDataDir>/media/`，
+//! 缓存目录为 `<appDataDir>/cache/`。迁移以 `PRAGMA user_version` 驱动，可重复执行。
+
+use rusqlite::Connection;
+use std::fs;
+use std::path::{Path, PathBuf};
+use std::sync::Mutex;
+use std::time::{SystemTime, UNIX_EPOCH};
+use tauri::{AppHandle, Manager};
+
+/// 当前数据库结构版本，写入 `PRAGMA user_version`。
+pub const SCHEMA_VERSION: i64 = 1;
+
+/// 第一个版本的全部表与索引。
+const SCHEMA_V1: &str = r#"
+CREATE TABLE IF NOT EXISTS media (
+    id                TEXT PRIMARY KEY,
+    title             TEXT NOT NULL,
+    file_name         TEXT NOT NULL,
+    path              TEXT NOT NULL UNIQUE,
+    source_path       TEXT,
+    hash              TEXT,
+    type              TEXT NOT NULL CHECK (type IN ('audio', 'video')),
+    duration_ms       INTEGER,
+    size              INTEGER NOT NULL DEFAULT 0,
+    width             INTEGER,
+    height            INTEGER,
+    added_at          INTEGER NOT NULL,
+    last_played_at    INTEGER,
+    last_position_ms  INTEGER NOT NULL DEFAULT 0,
+    last_cue_index    INTEGER,
+    meta_failed       INTEGER NOT NULL DEFAULT 0,
+    missing           INTEGER NOT NULL DEFAULT 0
+);
+
+CREATE TABLE IF NOT EXISTS subtitle (
+    id          TEXT PRIMARY KEY,
+    media_id    TEXT NOT NULL REFERENCES media(id) ON DELETE CASCADE,
+    path        TEXT NOT NULL,
+    format      TEXT NOT NULL,
+    encoding    TEXT,
+    offset_ms   INTEGER NOT NULL DEFAULT 0,
+    line_count  INTEGER NOT NULL DEFAULT 0
+);
+
+CREATE TABLE IF NOT EXISTS cue (
+    id          INTEGER PRIMARY KEY AUTOINCREMENT,
+    subtitle_id TEXT NOT NULL REFERENCES subtitle(id) ON DELETE CASCADE,
+    "index"     INTEGER NOT NULL,
+    start_ms    INTEGER NOT NULL,
+    end_ms      INTEGER NOT NULL,
+    text        TEXT NOT NULL
+);
+
+CREATE TABLE IF NOT EXISTS preference (
+    key   TEXT PRIMARY KEY,
+    value TEXT NOT NULL
+);
+
+CREATE INDEX IF NOT EXISTS idx_cue_subtitle_index ON cue (subtitle_id, "index");
+CREATE INDEX IF NOT EXISTS idx_media_last_played ON media (last_played_at);
+CREATE INDEX IF NOT EXISTS idx_media_hash ON media (hash);
+CREATE INDEX IF NOT EXISTS idx_subtitle_media ON subtitle (media_id);
+"#;
+
+/// 首次启动写入的默认偏好（已存在的 key 不覆盖）。
+const DEFAULT_PREFERENCES: &[(&str, &str)] = &[
+    ("playback.speed", "1.0"),
+    ("playback.loop_mode", "none"),
+    ("playback.remember_position", "true"),
+    ("playback.click_action", "seek"),
+    ("playback.sentence_gap_ms", "200"),
+    ("subtitle.show", "true"),
+    ("subtitle.encoding", "auto"),
+    ("subtitle.offset_ms", "0"),
+    ("subtitle.auto_follow", "true"),
+    ("subtitle.font_size", "medium"),
+    ("appearance.theme", "system"),
+    ("library.filter", "all"),
+    ("library.sort", "recent"),
+];
+
+/// 应用数据目录与数据库连接，作为 Tauri 托管状态。
+#[allow(dead_code)] // 命令层（D-03）接入后使用
+pub struct Db {
+    pub conn: Mutex<Connection>,
+    pub root: PathBuf,
+}
+
+#[allow(dead_code)] // 命令层（D-03）接入后使用
+impl Db {
+    pub fn db_path(&self) -> PathBuf {
+        self.root.join("echoloop.db")
+    }
+
+    pub fn media_dir(&self) -> PathBuf {
+        self.root.join("media")
+    }
+}
+
+/// 打开（或创建）数据库并执行迁移。
+pub fn open(path: &Path) -> rusqlite::Result<Connection> {
+    let conn = Connection::open(path)?;
+    conn.pragma_update(None, "journal_mode", "WAL")?;
+    conn.pragma_update(None, "synchronous", "NORMAL")?;
+    conn.pragma_update(None, "foreign_keys", "ON")?;
+    migrate(&conn)?;
+    Ok(conn)
+}
+
+/// 幂等迁移：根据 `user_version` 逐版升级。
+pub fn migrate(conn: &Connection) -> rusqlite::Result<()> {
+    let version: i64 = conn.query_row("PRAGMA user_version", [], |row| row.get(0))?;
+
+    if version < 1 {
+        conn.execute_batch(SCHEMA_V1)?;
+        conn.execute_batch(&format!("PRAGMA user_version = {SCHEMA_VERSION};"))?;
+    }
+
+    seed_default_preferences(conn)?;
+    Ok(())
+}
+
+fn seed_default_preferences(conn: &Connection) -> rusqlite::Result<()> {
+    let tx = conn.unchecked_transaction()?;
+    {
+        let mut stmt =
+            tx.prepare("INSERT OR IGNORE INTO preference (key, value) VALUES (?1, ?2)")?;
+        for (key, value) in DEFAULT_PREFERENCES {
+            stmt.execute([key, value])?;
+        }
+    }
+    tx.commit()
+}
+
+#[allow(dead_code)] // 命令层（D-03）接入后使用
+pub fn now_ms() -> i64 {
+    SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map(|d| d.as_millis() as i64)
+        .unwrap_or(0)
+}
+
+/// 应用启动时调用：创建数据目录、打开数据库、返回可托管状态。
+pub fn init(app: &AppHandle) -> Result<Db, Box<dyn std::error::Error>> {
+    let root = app.path().app_data_dir()?;
+    fs::create_dir_all(root.join("media"))?;
+    fs::create_dir_all(root.join("cache"))?;
+
+    let conn = open(&root.join("echoloop.db"))?;
+    Ok(Db {
+        conn: Mutex::new(conn),
+        root,
+    })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn memory_db() -> Connection {
+        let conn = Connection::open_in_memory().unwrap();
+        conn.pragma_update(None, "foreign_keys", "ON").unwrap();
+        migrate(&conn).unwrap();
+        conn
+    }
+
+    #[test]
+    fn creates_all_tables_and_indexes() {
+        let conn = memory_db();
+        let mut tables: Vec<String> = conn
+            .prepare("SELECT name FROM sqlite_master WHERE type = 'table' ORDER BY name")
+            .unwrap()
+            .query_map([], |r| r.get(0))
+            .unwrap()
+            .collect::<Result<_, _>>()
+            .unwrap();
+        tables.retain(|name| !name.starts_with("sqlite_"));
+
+        assert_eq!(tables, vec!["cue", "media", "preference", "subtitle"]);
+
+        let indexes: Vec<String> = conn
+            .prepare(
+                "SELECT name FROM sqlite_master \
+                 WHERE type = 'index' AND name LIKE 'idx_%' ORDER BY name",
+            )
+            .unwrap()
+            .query_map([], |r| r.get(0))
+            .unwrap()
+            .collect::<Result<_, _>>()
+            .unwrap();
+        assert_eq!(
+            indexes,
+            vec![
+                "idx_cue_subtitle_index",
+                "idx_media_hash",
+                "idx_media_last_played",
+                "idx_subtitle_media",
+            ]
+        );
+    }
+
+    #[test]
+    fn migration_is_idempotent_and_keeps_existing_values() {
+        let conn = memory_db();
+        conn.execute(
+            "UPDATE preference SET value = '0.75' WHERE key = 'playback.speed'",
+            [],
+        )
+        .unwrap();
+
+        migrate(&conn).unwrap();
+        migrate(&conn).unwrap();
+
+        let version: i64 = conn
+            .query_row("PRAGMA user_version", [], |r| r.get(0))
+            .unwrap();
+        assert_eq!(version, SCHEMA_VERSION);
+
+        let speed: String = conn
+            .query_row(
+                "SELECT value FROM preference WHERE key = 'playback.speed'",
+                [],
+                |r| r.get(0),
+            )
+            .unwrap();
+        assert_eq!(speed, "0.75");
+    }
+
+    #[test]
+    fn writes_default_preferences() {
+        let conn = memory_db();
+        let count: i64 = conn
+            .query_row("SELECT COUNT(*) FROM preference", [], |r| r.get(0))
+            .unwrap();
+        assert_eq!(count as usize, DEFAULT_PREFERENCES.len());
+
+        let remember: String = conn
+            .query_row(
+                "SELECT value FROM preference WHERE key = 'playback.remember_position'",
+                [],
+                |r| r.get(0),
+            )
+            .unwrap();
+        assert_eq!(remember, "true");
+    }
+
+    #[test]
+    fn cue_cascade_deletes_with_subtitle() {
+        let conn = memory_db();
+        conn.execute(
+            "INSERT INTO media (id, title, file_name, path, type, added_at) \
+             VALUES ('m1', 'lesson', 'abc.mp4', 'media/abc.mp4', 'video', 0)",
+            [],
+        )
+        .unwrap();
+        conn.execute(
+            "INSERT INTO subtitle (id, media_id, path, format) \
+             VALUES ('s1', 'm1', 'media/abc.srt', 'srt')",
+            [],
+        )
+        .unwrap();
+        conn.execute(
+            "INSERT INTO cue (subtitle_id, \"index\", start_ms, end_ms, text) \
+             VALUES ('s1', 0, 0, 1000, 'hello')",
+            [],
+        )
+        .unwrap();
+
+        conn.execute("DELETE FROM subtitle WHERE id = 's1'", [])
+            .unwrap();
+        let cues: i64 = conn
+            .query_row("SELECT COUNT(*) FROM cue", [], |r| r.get(0))
+            .unwrap();
+        assert_eq!(cues, 0);
+    }
+}
