@@ -11,7 +11,7 @@ import {
   Upload,
 } from "lucide-react";
 import { useVirtualizer } from "@tanstack/react-virtual";
-import { mediaApi, prefApi, subtitleApi, type MediaRow } from "../api";
+import { mediaApi, subtitleApi, type MediaRow } from "../api";
 import { navigate, type LibraryView } from "../app/router";
 import { probeMediaMeta } from "../lib/mediaMeta";
 import { probePlayability } from "../lib/playability";
@@ -21,6 +21,7 @@ import { ConfirmDialog } from "../ui/ConfirmDialog";
 import { Tag } from "../ui/Tag";
 import { toast } from "../ui/toast";
 import { useImportStore } from "../ui/importStore";
+import { getPref, setPref } from "../ui/prefsStore";
 
 interface LibraryPageProps {
   view: LibraryView;
@@ -185,8 +186,15 @@ export function LibraryPage({ view }: LibraryPageProps) {
   const [items, setItems] = useState<MediaRow[]>([]);
   const [loading, setLoading] = useState(true);
   const [query, setQuery] = useState("");
-  const [filter, setFilter] = useState<ChipState>({ type: "all", noSub: false });
-  const [sort, setSort] = useState<SortKey>("recent");
+  const [filter, setFilter] = useState<ChipState>(() =>
+    parseChip(getPref("library.filter")) ?? { type: "all", noSub: false },
+  );
+  const [sort, setSort] = useState<SortKey>(() => {
+    const saved = getPref("library.sort");
+    return SORTS.some((item) => item.key === saved)
+      ? (saved as SortKey)
+      : "recent";
+  });
   const [menu, setMenu] = useState<{ id: string; x: number; y: number } | null>(
     null,
   );
@@ -391,34 +399,9 @@ export function LibraryPage({ view }: LibraryPageProps) {
     overscan: 10,
   });
 
-  useEffect(() => {
-    let disposed = false;
-    prefApi
-      .all()
-      .then((prefs) => {
-        if (disposed) {
-          return;
-        }
-        const savedFilter = parseChip(prefs["library.filter"]);
-        if (savedFilter) {
-          setFilter(savedFilter);
-        }
-        const savedSort = prefs["library.sort"];
-        if (SORTS.some((item) => item.key === savedSort)) {
-          setSort(savedSort as SortKey);
-        }
-      })
-      .catch(() => {
-        // 读取失败时保持默认值。
-      });
-    return () => {
-      disposed = true;
-    };
-  }, []);
-
   function changeFilter(next: ChipState) {
     setFilter(next);
-    void prefApi.set("library.filter", serializeChip(next)).catch(() => {});
+    setPref("library.filter", serializeChip(next));
   }
 
   function isChipActive(key: FilterKey): boolean {
@@ -445,7 +428,7 @@ export function LibraryPage({ view }: LibraryPageProps) {
 
   function changeSort(next: SortKey) {
     setSort(next);
-    void prefApi.set("library.sort", next).catch(() => {});
+    setPref("library.sort", next);
   }
 
   function cycleSort() {

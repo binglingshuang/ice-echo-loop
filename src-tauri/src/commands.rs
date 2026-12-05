@@ -3,7 +3,9 @@
 
 use crate::db::{self, Db};
 use crate::error::AppError;
-use crate::models::{AppPaths, CueRow, MediaCounts, MediaRow, SubtitleLoadResult, SubtitleRow};
+use crate::models::{
+    AppPaths, CueRow, MediaCounts, MediaRow, StorageInfo, SubtitleLoadResult, SubtitleRow,
+};
 use crate::subtitle;
 use rusqlite::{Connection, OptionalExtension};
 use std::collections::HashMap;
@@ -797,6 +799,19 @@ pub fn pref_set(db: State<'_, Db>, key: String, value: String) -> Result<(), App
     })
 }
 
+/// 重置全部偏好（二次确认在界面上做），素材库、字幕绑定与播放进度不受影响。
+#[tauri::command]
+pub fn pref_reset(db: State<'_, Db>) -> Result<HashMap<String, String>, AppError> {
+    with_conn(&db, |conn| {
+        db::reset_preferences(conn)?;
+        let mut stmt = conn.prepare("SELECT key, value FROM preference")?;
+        let map = stmt
+            .query_map([], |row| Ok((row.get::<_, String>(0)?, row.get::<_, String>(1)?)))?
+            .collect::<rusqlite::Result<HashMap<_, _>>>()?;
+        Ok(map)
+    })
+}
+
 // ---------- fs / app ----------
 
 #[tauri::command]
@@ -807,6 +822,80 @@ pub fn fs_app_paths(db: State<'_, Db>) -> Result<AppPaths, AppError> {
         media_dir: db.media_dir().display().to_string(),
         cache_dir: db.root.join("cache").display().to_string(),
     })
+}
+
+/// 递归统计目录占用；目录不存在时按 0 计。
+fn dir_size_recursive(dir: &Path) -> i64 {
+    let mut total: i64 = 0;
+    let Ok(entries) = fs::read_dir(dir) else {
+        return 0;
+    };
+    for entry in entries.flatten() {
+        let Ok(meta) = entry.metadata() else {
+            continue;
+        };
+        if meta.is_dir() {
+            total += dir_size_recursive(&entry.path());
+        } else if meta.is_file() {
+            total += meta.len() as i64;
+        }
+    }
+    total
+}
+
+/// 存储与隐私分组用：素材副本、缓存与合计占用，以及数据目录路径。
+#[tauri::command]
+pub fn storage_info(db: State<'_, Db>) -> Result<StorageInfo, AppError> {
+    let media_bytes = dir_size_recursive(&db.media_dir());
+    let cache_bytes = dir_size_recursive(&db.root.join("cache"));
+    let db_bytes = fs::metadata(db.db_path())
+        .map(|meta| meta.len() as i64)
+        .unwrap_or(0);
+    Ok(StorageInfo {
+        media_bytes,
+        cache_bytes,
+        total_bytes: media_bytes + cache_bytes + db_bytes,
+        data_dir: db.root.display().to_string(),
+        media_dir: db.media_dir().display().to_string(),
+        cache_dir: db.root.join("cache").display().to_string(),
+    })
+}
+
+/// 清空缓存目录（只删缓存文件，不动素材副本与数据库）。
+#[tauri::command]
+pub fn cache_clear(db: State<'_, Db>) -> Result<i64, AppError> {
+    let cache_dir = db.root.join("cache");
+    fs::create_dir_all(&cache_dir)?;
+    let mut freed: i64 = 0;
+    for entry in fs::read_dir(&cache_dir)?.flatten() {
+        let path = entry.path();
+        let size = dir_size_recursive(&path);
+        let result = if path.is_dir() {
+            fs::remove_dir_all(&path)
+        } else {
+            fs::remove_file(&path)
+        };
+        match result {
+            Ok(()) => freed += size,
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
+            Err(error) => {
+                eprintln!("[cache] 清理失败 {path:?}: {error}");
+                return Err(AppError::new("io_error", "部分缓存文件无法删除，请稍后重试"));
+            }
+        }
+    }
+    Ok(freed)
+}
+
+/// 用资源管理器定位到应用数据目录。
+#[tauri::command]
+pub fn fs_open_data_dir(app: AppHandle, db: State<'_, Db>) -> Result<(), AppError> {
+    app.opener()
+        .open_path(db.root.display().to_string(), None::<&str>)
+        .map_err(|error| {
+            eprintln!("[open-dir] {error}");
+            AppError::new("open_failed", "无法打开数据目录")
+        })
 }
 
 #[cfg(test)]

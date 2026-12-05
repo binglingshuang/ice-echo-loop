@@ -27,7 +27,6 @@ import {
 import { open } from "@tauri-apps/plugin-dialog";
 import {
   mediaApi,
-  prefApi,
   subtitleApi,
   type CueRow,
   type MediaRow,
@@ -60,6 +59,7 @@ import {
 import { Tooltip } from "../ui/Tooltip";
 import { Button } from "../ui/Button";
 import { toast } from "../ui/toast";
+import { getPref, setPref, usePref } from "../ui/prefsStore";
 
 interface PlayerPageProps {
   id: string;
@@ -140,13 +140,21 @@ export function PlayerPage({ id }: PlayerPageProps) {
   const [subtitleBusy, setSubtitleBusy] = useState(false);
   const [activeCue, setActiveCue] = useState(-1);
   // 字幕整体偏移（D-29）：正数表示字幕延后出现，0.1s 步进，存偏好。
-  const [offsetMs, setOffsetMs] = useState(0);
+  const [offsetMs, setOffsetMs] = useState(
+    () => Number(getPref("subtitle.offset_ms")) || 0,
+  );
   // 画面下方字幕（D-27）：整体开关与字号三档，存偏好跨素材沿用。
-  const [captionOn, setCaptionOn] = useState(true);
-  const [captionSize, setCaptionSize] = useState<CaptionSize>("medium");
+  const [captionOn, setCaptionOn] = useState(
+    () => getPref("subtitle.show") !== "false",
+  );
+  const [captionSize, setCaptionSize] = useState<CaptionSize>(() =>
+    parseCaptionSize(getPref("subtitle.font_size")),
+  );
   // 重试时重建媒体元素，避开上一次的 error 状态。
   const [reloadKey, setReloadKey] = useState(0);
-  const [panelWidth, setPanelWidth] = useState(PANEL_DEFAULT);
+  const [panelWidth, setPanelWidth] = useState(() =>
+    clampPanel(Number(getPref("player.subtitle_width"))),
+  );
   const [resizing, setResizing] = useState(false);
   // 进度：拖动只更新预览，松手才 seek
   const [scrubMs, setScrubMs] = useState<number | null>(null);
@@ -156,12 +164,18 @@ export function PlayerPage({ id }: PlayerPageProps) {
   // 音量：滑杆与图标共用一套状态，静音时记住上次音量
   const [volume, setVolume] = useState(1);
   const [muted, setMuted] = useState(false);
-  const [speed, setSpeed] = useState(1);
+  const [speed, setSpeed] = useState(() =>
+    clampSpeed(Number(getPref("playback.speed"))),
+  );
   // 循环（D-31 ~ D-33）：四态模式、A/B 两点与切换浮层
-  const [loopMode, setLoopMode] = useState<LoopMode>("none");
+  const [loopMode, setLoopMode] = useState<LoopMode>(() =>
+    parseLoopMode(getPref("playback.loop_mode")),
+  );
   const [abA, setAbA] = useState<number | null>(null);
   const [abB, setAbB] = useState<number | null>(null);
-  const [sentenceGapMs, setSentenceGapMs] = useState(200);
+  const [sentenceGapMs] = useState(() =>
+    Math.min(500, Math.max(0, Number(getPref("playback.sentence_gap_ms")))),
+  );
   const [flash, setFlash] = useState<{
     id: number;
     tone: "info" | "warn";
@@ -180,7 +194,6 @@ export function PlayerPage({ id }: PlayerPageProps) {
   // 单句循环的目标句：只在进入模式或用户主动跳转时更新，避免播到句末时被「下一句」顶掉
   const sentenceIndexRef = useRef(-1);
   const flashTimerRef = useRef<number | null>(null);
-  const speedWriteRef = useRef<number | null>(null);
   loopModeRef.current = loopMode;
   abARef.current = abA;
   abBRef.current = abB;
@@ -191,7 +204,7 @@ export function PlayerPage({ id }: PlayerPageProps) {
   const scrubRef = useRef<number | null>(null);
   // 播放位置记忆：每 3s、暂停、退出各落库一次
   const rowRef = useRef<MediaRow | null>(null);
-  const rememberRef = useRef(true);
+  const rememberRef = useRef(getPref("playback.remember_position") !== "false");
   const lastWriteRef = useRef(0);
   const restoredRef = useRef(false);
   // 副本丢失时的位置与重试后的续播位置。
@@ -203,6 +216,8 @@ export function PlayerPage({ id }: PlayerPageProps) {
   const offsetRef = useRef(0);
   offsetRef.current = offsetMs;
   const bumpImport = useImportStore((state) => state.bump);
+  // 字幕自动滚动跟随：设置页关闭后，播放中不再滚动列表，也不出现「暂停跟随」浮标。
+  const autoFollow = usePref("subtitle.auto_follow") !== "false";
   rowRef.current = row;
 
   const waveBars = useMemo(
@@ -238,60 +253,10 @@ export function PlayerPage({ id }: PlayerPageProps) {
     }
   }, [loopMode, reloadKey]);
 
-  // 语速、循环模式与单句间隔都按偏好恢复，跨素材与重启沿用。
-  useEffect(() => {
-    let disposed = false;
-    prefApi
-      .all()
-      .then((prefs) => {
-        if (disposed) {
-          return;
-        }
-        setSpeed(clampSpeed(Number(prefs["playback.speed"])));
-        setLoopMode(parseLoopMode(prefs["playback.loop_mode"]));
-        const gap = Number(prefs["playback.sentence_gap_ms"]);
-        if (Number.isFinite(gap)) {
-          setSentenceGapMs(Math.min(500, Math.max(0, Math.round(gap))));
-        }
-      })
-      .catch(() => {
-        // 读取失败时按 1.0× 不循环播放。
-      });
-    return () => {
-      disposed = true;
-    };
-  }, []);
-
-  // 字幕栏宽度按偏好恢复，默认 360px，拖动范围 280–560px。
-  useEffect(() => {
-    let disposed = false;
-    prefApi
-      .all()
-      .then((prefs) => {
-        if (disposed) {
-          return;
-        }
-        const saved = Number(prefs["player.subtitle_width"]);
-        if (Number.isFinite(saved) && saved > 0) {
-          setPanelWidth(clampPanel(saved));
-        }
-        // 画面字幕：开关与字号都按偏好恢复（默认开、中号）。
-        setCaptionOn(prefs["subtitle.show"] !== "false");
-        setCaptionSize(parseCaptionSize(prefs["subtitle.font_size"]));
-        const savedOffset = Number(prefs["subtitle.offset_ms"]);
-        if (Number.isFinite(savedOffset)) {
-          setOffsetMs(Math.round(savedOffset / 100) * 100);
-        }
-        // 关闭「记住播放位置」时既不恢复也不回写。
-        rememberRef.current = prefs["playback.remember_position"] !== "false";
-      })
-      .catch(() => {
-        // 读取失败时保持默认宽度。
-      });
-    return () => {
-      disposed = true;
-    };
-  }, []);
+  // 偏好统一在启动时读入 store（D-40），播放页直接用同步值初始化：
+  // - 语速 / 循环模式 / 单句间隔跨素材与重启沿用；
+  // - 字幕栏宽度、画面字幕开关与字号、整体偏移同样来自 store；
+  // - 关闭「记住播放位置」时既不恢复也不回写（见 rememberRef 初始化）。
 
   // 键盘快捷键：输入框聚焦、弹窗打开或焦点在按钮上时不拦截。
   useEffect(() => {
@@ -566,9 +531,6 @@ export function PlayerPage({ id }: PlayerPageProps) {
       if (flashTimerRef.current != null) {
         window.clearTimeout(flashTimerRef.current);
       }
-      if (speedWriteRef.current != null) {
-        window.clearTimeout(speedWriteRef.current);
-      }
     };
   }, []);
 
@@ -624,7 +586,13 @@ export function PlayerPage({ id }: PlayerPageProps) {
     }
     setSubtitleBusy(true);
     try {
-      const result = await subtitleApi.importFile(media.id, picked);
+      // 默认编码来自偏好（D-37）：auto 交给自动识别，UTF-8 / GBK 按该编码强制解码。
+      const encodingPref = getPref("subtitle.encoding");
+      const result = await subtitleApi.importFile(
+        media.id,
+        picked,
+        encodingPref === "auto" ? null : encodingPref,
+      );
       await loadSubtitle(media.id);
       bumpImport();
       toast.success(`已加载字幕，共 ${result.count} 句`);
@@ -699,7 +667,7 @@ export function PlayerPage({ id }: PlayerPageProps) {
       return;
     }
     setOffsetMs(next);
-    void prefApi.set("subtitle.offset_ms", String(next)).catch(() => {});
+    setPref("subtitle.offset_ms", String(next));
   }
 
   function resetOffset() {
@@ -707,7 +675,7 @@ export function PlayerPage({ id }: PlayerPageProps) {
       return;
     }
     setOffsetMs(0);
-    void prefApi.set("subtitle.offset_ms", "0").catch(() => {});
+    setPref("subtitle.offset_ms", "0");
   }
 
   /** 单句循环中用户改变位置（拖动、快进、换素材恢复）后，重新锁定目标句。 */
@@ -1026,7 +994,7 @@ export function PlayerPage({ id }: PlayerPageProps) {
     syncSentenceTarget(next * 1000);
   }
 
-  /** 变速：`silent` 供滑杆拖动使用；写库延后 250ms，避免一次拖动写几十条。 */
+  /** 变速：`silent` 供滑杆拖动使用；写库交给 prefs store 的 300ms 去抖。 */
   function setPlaybackSpeed(next: number, silent = false) {
     const value = clampSpeed(next);
     if (Math.abs(value - speed) < 0.001) {
@@ -1036,13 +1004,7 @@ export function PlayerPage({ id }: PlayerPageProps) {
     if (!silent) {
       showFlash("info", `语速 ${formatSpeed(value)}`, "变速不变调");
     }
-    if (speedWriteRef.current != null) {
-      window.clearTimeout(speedWriteRef.current);
-    }
-    speedWriteRef.current = window.setTimeout(() => {
-      speedWriteRef.current = null;
-      void prefApi.set("playback.speed", value.toFixed(2)).catch(() => {});
-    }, 250);
+    setPref("playback.speed", value.toFixed(2));
   }
 
   /** 1.5s 浮层提示：切换循环、设 A/B 都用它，不打断播放。 */
@@ -1145,7 +1107,7 @@ export function PlayerPage({ id }: PlayerPageProps) {
     const element = videoRef.current;
     setLoopMode(next);
     loopModeRef.current = next;
-    void prefApi.set("playback.loop_mode", next).catch(() => {});
+    setPref("playback.loop_mode", next);
 
     // 从单句留白里退出时继续播，避免停在句末不动。
     if (wasHolding && element && next !== "sentence") {
@@ -1273,7 +1235,7 @@ export function PlayerPage({ id }: PlayerPageProps) {
   function toggleCaption() {
     const next = !captionOn;
     setCaptionOn(next);
-    void prefApi.set("subtitle.show", next ? "true" : "false").catch(() => {});
+    setPref("subtitle.show", next ? "true" : "false");
   }
 
   /** 字号按 小 → 中 → 大 循环，选择写入偏好，换素材与重启后沿用。 */
@@ -1281,7 +1243,7 @@ export function PlayerPage({ id }: PlayerPageProps) {
     const next =
       CAPTION_SIZES[(CAPTION_SIZES.indexOf(captionSize) + 1) % CAPTION_SIZES.length];
     setCaptionSize(next);
-    void prefApi.set("subtitle.font_size", next).catch(() => {});
+    setPref("subtitle.font_size", next);
     toast.info(`画面字幕字号：${CAPTION_SIZE_LABEL[next]}`);
   }
 
@@ -1327,9 +1289,7 @@ export function PlayerPage({ id }: PlayerPageProps) {
   function commitPanelWidth(width: number) {
     const next = clampPanel(width);
     setPanelWidth(next);
-    void prefApi
-      .set("player.subtitle_width", String(next))
-      .catch(() => {});
+    setPref("player.subtitle_width", String(next));
   }
 
   function startResize(event: ReactPointerEvent<HTMLDivElement>) {
@@ -2014,6 +1974,7 @@ export function PlayerPage({ id }: PlayerPageProps) {
           activeIndex={activeCue}
           loading={cuesLoading}
           busy={subtitleBusy}
+          autoFollow={autoFollow}
           offsetMs={offsetMs}
           onOffsetChange={changeOffset}
           onOffsetReset={resetOffset}

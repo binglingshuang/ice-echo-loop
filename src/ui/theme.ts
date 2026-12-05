@@ -17,31 +17,27 @@ export function applyTheme(pref: ThemePreference): ResolvedTheme {
   return theme;
 }
 
-let systemListenerBound = false;
-
-/** 启动时跟随系统；偏好设置（D-38）接管后替换为读写 preference。 */
-export function initTheme(): void {
-  applyTheme("system");
-  if (systemListenerBound) {
-    return;
-  }
-  systemListenerBound = true;
-  window
-    .matchMedia("(prefers-color-scheme: light)")
-    .addEventListener("change", () => {
-      // 只有仍处于「跟随系统」时才自动切换；显式深/浅色由设置页写入。
-      if (!document.documentElement.dataset.themePinned) {
-        applyTheme("system");
-      }
-    });
+export function parseThemePreference(raw: unknown): ThemePreference {
+  return raw === "dark" || raw === "light" ? raw : "system";
 }
 
-/** 预览页用：显式切换时记录 pinned，避免系统监听覆盖。 */
-export function previewTheme(pref: ThemePreference): ResolvedTheme {
-  if (pref === "system") {
-    delete document.documentElement.dataset.themePinned;
-    return applyTheme("system");
+let systemWatcherBound = false;
+
+/**
+ * 监听系统外观变化。回调里由调用方决定是否跟随，
+ * 因此用户手选深色 / 浅色后不会被系统切换覆盖。
+ */
+export function watchSystemTheme(onChange: () => void): void {
+  if (systemWatcherBound) {
+    return;
   }
-  document.documentElement.dataset.themePinned = "1";
+  systemWatcherBound = true;
+  window
+    .matchMedia("(prefers-color-scheme: light)")
+    .addEventListener("change", onChange);
+}
+
+/** 预览页用：直接按指定偏好渲染，不写库。 */
+export function previewTheme(pref: ThemePreference): ResolvedTheme {
   return applyTheme(pref);
 }

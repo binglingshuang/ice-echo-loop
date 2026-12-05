@@ -80,3 +80,17 @@ pub struct AppPaths {
     pub media_dir: String,
     pub cache_dir: String,
 }
+
+#[derive(Debug, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct StorageInfo {
+    /// 素材副本（含字幕副本）占用。
+    pub media_bytes: i64,
+    /// 缓存目录占用。
+    pub cache_bytes: i64,
+    /// 素材 + 缓存 + 数据库文件。
+    pub total_bytes: i64,
+    pub data_dir: String,
+    pub media_dir: String,
+    pub cache_dir: String,
+}

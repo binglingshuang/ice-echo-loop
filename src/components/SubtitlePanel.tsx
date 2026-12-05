@@ -14,6 +14,8 @@ interface SubtitlePanelProps {
   busy: boolean;
   /** 字幕整体偏移，单位毫秒。 */
   offsetMs: number;
+  /** 自动滚动跟随（设置页可关）。关闭后不滚动、也不出现「暂停跟随」浮标。 */
+  autoFollow: boolean;
   onOffsetChange: (deltaMs: number) => void;
   onOffsetReset: () => void;
   onLoadSubtitle: () => void;
@@ -39,6 +41,7 @@ export function SubtitlePanel({
   activeIndex,
   loading,
   busy,
+  autoFollow,
   offsetMs,
   onOffsetChange,
   onOffsetReset,
@@ -102,14 +105,24 @@ export function SubtitlePanel({
     scrollToCue(activeIndexRef.current);
   }
 
-  // 当前句变化时滚到可视区中部；用户暂停跟随时不打扰。
+  // 当前句变化时滚到可视区中部；用户暂停跟随或全局关闭跟随时不打扰。
   useEffect(() => {
-    if (loading || followPausedRef.current || activeIndex < 0) {
+    if (!autoFollow || loading || followPausedRef.current || activeIndex < 0) {
       return;
     }
     scrollToCue(activeIndex);
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [activeIndex, cues.length, loading]);
+  }, [activeIndex, cues.length, loading, autoFollow]);
+
+  // 设置页关掉自动跟随后立刻停止跟随，并收起浮标。
+  useEffect(() => {
+    if (!autoFollow) {
+      clearResumeTimer();
+      followPausedRef.current = false;
+      setFollowPaused(false);
+    }
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [autoFollow]);
 
   // 换了一份字幕（句数或内容变化）后重新测量行高。
   useEffect(() => {
@@ -120,7 +133,7 @@ export function SubtitlePanel({
   useEffect(() => clearResumeTimer, []);
 
   function handleScroll() {
-    if (cues.length === 0) {
+    if (!autoFollow || cues.length === 0) {
       return;
     }
     if (performance.now() - lastProgrammaticRef.current < PROGRAMMATIC_GRACE_MS) {

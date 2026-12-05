@@ -44,7 +44,11 @@ pub fn run() {
             commands::subtitle_set_encoding,
             commands::pref_all,
             commands::pref_set,
+            commands::pref_reset,
             commands::fs_app_paths,
+            commands::storage_info,
+            commands::cache_clear,
+            commands::fs_open_data_dir,
             import::import_start,
             import::import_cancel,
         ])

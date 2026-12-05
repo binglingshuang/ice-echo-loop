@@ -9,6 +9,7 @@ export type {
   MediaCounts,
   MediaRow,
   PlayStatus,
+  StorageInfo,
   SubtitleLoadResult,
   SubtitleRow,
 } from "./types";

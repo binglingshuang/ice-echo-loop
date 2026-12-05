@@ -62,3 +62,12 @@ export interface AppPaths {
   mediaDir: string;
   cacheDir: string;
 }
+
+export interface StorageInfo {
+  mediaBytes: number;
+  cacheBytes: number;
+  totalBytes: number;
+  dataDir: string;
+  mediaDir: string;
+  cacheDir: string;
+}

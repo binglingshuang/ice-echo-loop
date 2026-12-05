@@ -1,16 +1,589 @@
-export function SettingsPage() {
+import { useEffect, useRef, useState } from "react";
+import {
+  Captions,
+  Copy,
+  FolderOpen,
+  HardDrive,
+  Info,
+  Keyboard,
+  Palette,
+  Play,
+  RotateCcw,
+  ShieldCheck,
+  Trash2,
+} from "lucide-react";
+import { fsApi, type StorageInfo } from "../api";
+import { SPEED_PRESETS, clampSpeed, formatSpeed } from "../lib/loop";
+import { Button } from "../ui/Button";
+import { ConfirmDialog } from "../ui/ConfirmDialog";
+import { Segmented } from "../ui/Segmented";
+import { Select } from "../ui/Select";
+import { Slider } from "../ui/Slider";
+import { Switch } from "../ui/Switch";
+import { toast } from "../ui/toast";
+import { resetPrefs, setPref, usePref } from "../ui/prefsStore";
+
+const APP_VERSION = "0.1.0";
+
+type SectionId =
+  | "playback"
+  | "subtitle"
+  | "appearance"
+  | "storage"
+  | "shortcuts"
+  | "about";
+
+const SECTIONS: { id: SectionId; label: string; icon: typeof Play }[] = [
+  { id: "playback", label: "播放", icon: Play },
+  { id: "subtitle", label: "字幕", icon: Captions },
+  { id: "appearance", label: "外观", icon: Palette },
+  { id: "storage", label: "存储与隐私", icon: HardDrive },
+  { id: "shortcuts", label: "快捷键", icon: Keyboard },
+  { id: "about", label: "关于", icon: Info },
+];
+
+const SPEED_OPTIONS = SPEED_PRESETS.map((value) => ({
+  value: String(value),
+  label: formatSpeed(value),
+}));
+
+const ENCODING_OPTIONS = [
+  { value: "auto", label: "自动识别" },
+  { value: "utf-8", label: "UTF-8" },
+  { value: "gbk", label: "GBK" },
+];
+
+const THEME_OPTIONS = [
+  { value: "system", label: "跟随系统" },
+  { value: "dark", label: "深色" },
+  { value: "light", label: "浅色" },
+];
+
+const FONT_OPTIONS = [
+  { value: "small", label: "小" },
+  { value: "medium", label: "中" },
+  { value: "large", label: "大" },
+];
+
+const SHORTCUTS: { action: string; keys: string[] }[] = [
+  { action: "播放 / 暂停", keys: ["Space"] },
+  { action: "后退 / 前进 3 秒", keys: ["←", "→"] },
+  { action: "上一句 / 下一句", keys: ["↑", "↓"] },
+  { action: "调整语速", keys: ["[", "]"] },
+  { action: "切换循环模式", keys: ["L"] },
+  { action: "设 A 点 / 设 B 点", keys: ["A", "B"] },
+  { action: "清除 A-B 区间", keys: ["X"] },
+];
+
+function formatBytes(bytes: number): string {
+  if (!Number.isFinite(bytes) || bytes <= 0) {
+    return "0 MB";
+  }
+  const gb = bytes / 1024 ** 3;
+  if (gb >= 1) {
+    return `${gb.toFixed(1)} GB`;
+  }
+  const mb = bytes / 1024 ** 2;
+  return mb >= 0.1 ? `${mb.toFixed(1)} MB` : `${Math.max(1, Math.round(bytes / 1024))} KB`;
+}
+
+function formatOffset(value: number): string {
+  const seconds = value / 1000;
+  return `${seconds >= 0 ? "+" : ""}${seconds.toFixed(1)} s`;
+}
+
+interface RowProps {
+  name: string;
+  desc: string;
+  children: React.ReactNode;
+  /** 控件占满剩余宽度（滑杆类）。 */
+  grow?: boolean;
+}
+
+function Row({ name, desc, children, grow = false }: RowProps) {
   return (
-    <div className="page">
+    <div className="set-row">
+      <div className="set-row-info">
+        <div className="set-row-name">{name}</div>
+        <div className="set-row-desc">{desc}</div>
+      </div>
+      <div className={`set-row-control${grow ? " grow" : ""}`}>{children}</div>
+    </div>
+  );
+}
+
+interface PanelProps {
+  id: SectionId;
+  title: string;
+  desc: string;
+  icon: typeof Play;
+  registerRef: (id: SectionId, node: HTMLElement | null) => void;
+  children: React.ReactNode;
+}
+
+function Panel({ id, title, desc, icon: Icon, registerRef, children }: PanelProps) {
+  return (
+    <section
+      className="set-panel"
+      id={`set-${id}`}
+      ref={(node) => registerRef(id, node)}
+    >
+      <div className="set-panel-head">
+        <div className="set-panel-title">
+          <Icon size={16} />
+          <span>{title}</span>
+        </div>
+        <div className="set-panel-desc">{desc}</div>
+      </div>
+      {children}
+    </section>
+  );
+}
+
+export function SettingsPage() {
+  // 所有偏好走统一 store：改动即时生效，300ms 去抖落库。
+  const speed = usePref("playback.speed");
+  const remember = usePref("playback.remember_position") !== "false";
+  const gap = Number(usePref("playback.sentence_gap_ms"));
+  const showSub = usePref("subtitle.show") !== "false";
+  const encoding = usePref("subtitle.encoding");
+  const offset = Number(usePref("subtitle.offset_ms"));
+  const autoFollow = usePref("subtitle.auto_follow") !== "false";
+  const theme = usePref("appearance.theme");
+  const fontSize = usePref("subtitle.font_size");
+
+  const [active, setActive] = useState<SectionId>("playback");
+  const panelsRef = useRef<HTMLDivElement>(null);
+  const sectionRefs = useRef<Partial<Record<SectionId, HTMLElement | null>>>({});
+
+  const [storage, setStorage] = useState<StorageInfo | null>(null);
+  const [busy, setBusy] = useState<"cache" | "reset" | null>(null);
+  const [confirm, setConfirm] = useState<"cache" | "reset" | null>(null);
+
+  function registerSection(id: SectionId, node: HTMLElement | null) {
+    sectionRefs.current[id] = node;
+  }
+
+  async function refreshStorage() {
+    try {
+      setStorage(await fsApi.storageInfo());
+    } catch {
+      // 错误提示已由 api 层统一弹出。
+    }
+  }
+
+  useEffect(() => {
+    void refreshStorage();
+  }, []);
+
+  function handleScroll() {
+    const container = panelsRef.current;
+    if (!container) {
+      return;
+    }
+    const containerTop = container.getBoundingClientRect().top;
+    let current: SectionId = SECTIONS[0].id;
+    for (const section of SECTIONS) {
+      const node = sectionRefs.current[section.id];
+      if (!node) {
+        continue;
+      }
+      if (node.getBoundingClientRect().top - containerTop <= 40) {
+        current = section.id;
+      }
+    }
+    setActive(current);
+  }
+
+  function goToSection(id: SectionId) {
+    const node = sectionRefs.current[id];
+    const container = panelsRef.current;
+    if (!node || !container) {
+      return;
+    }
+    setActive(id);
+    container.scrollTo({ top: Math.max(0, node.offsetTop - 12), behavior: "smooth" });
+  }
+
+  async function clearCache() {
+    setBusy("cache");
+    try {
+      const freed = await fsApi.clearCache();
+      await refreshStorage();
+      toast.success(
+        freed > 0 ? `缓存已清空，释放 ${formatBytes(freed)}` : "缓存已是空状态",
+      );
+    } catch {
+      // 错误提示已由 api 层统一弹出。
+    } finally {
+      setBusy(null);
+      setConfirm(null);
+    }
+  }
+
+  async function doResetPrefs() {
+    setBusy("reset");
+    try {
+      await resetPrefs();
+      await refreshStorage();
+      toast.success("已重置全部偏好，素材库与字幕绑定未受影响");
+    } catch {
+      // 错误提示已由 api 层统一弹出。
+    } finally {
+      setBusy(null);
+      setConfirm(null);
+    }
+  }
+
+  async function copyDataDir() {
+    if (!storage) {
+      return;
+    }
+    try {
+      await navigator.clipboard.writeText(storage.dataDir);
+      toast.success("数据目录路径已复制");
+    } catch {
+      toast.error("复制失败，请手动选择路径复制");
+    }
+  }
+
+  const speedValue = String(clampSpeed(Number(speed)));
+  const cacheText = storage ? formatBytes(storage.cacheBytes) : "读取中…";
+  const mediaText = storage ? formatBytes(storage.mediaBytes) : "读取中…";
+  const totalText = storage ? formatBytes(storage.totalBytes) : "读取中…";
+
+  return (
+    <div className="page settings-page">
       <div className="content-head">
         <div>
           <h1>偏好设置</h1>
-          <div className="sub">播放 / 字幕 / 外观 / 存储与隐私 / 快捷键 / 关于</div>
+          <div className="sub">
+            语速、字幕、外观与存储等本机偏好 · 修改后即时生效
+          </div>
         </div>
       </div>
 
-      <div className="empty">
-        <div>设置页骨架将在 D-35 实现</div>
+      <div className="settings-body">
+        <nav className="anchor-nav" aria-label="设置分组">
+          {SECTIONS.map((section) => {
+            const Icon = section.icon;
+            return (
+              <button
+                key={section.id}
+                type="button"
+                className={active === section.id ? "on" : ""}
+                aria-current={active === section.id ? "true" : undefined}
+                onClick={() => goToSection(section.id)}
+              >
+                <Icon size={14} />
+                <span>{section.label}</span>
+              </button>
+            );
+          })}
+        </nav>
+
+        <div className="panels" ref={panelsRef} onScroll={handleScroll}>
+          {/* ===== 播放 ===== */}
+          <Panel
+            id="playback"
+            title="播放"
+            desc="影响默认播放行为与循环练习方式"
+            icon={Play}
+            registerRef={registerSection}
+          >
+            <Row
+              name="默认语速"
+              desc="新建素材时使用的起始倍速，变速保持音高不变；切换素材时沿用当前语速。"
+            >
+              <Select
+                value={speedValue}
+                options={SPEED_OPTIONS}
+                ariaLabel="默认语速"
+                onChange={(value) => setPref("playback.speed", value)}
+              />
+            </Row>
+
+            <Row
+              name="记忆上次播放位置"
+              desc="再次打开同一素材时，回到上次所在句子的开头。"
+            >
+              <Switch
+                checked={remember}
+                ariaLabel="记忆上次播放位置"
+                onChange={(checked) =>
+                  setPref("playback.remember_position", checked ? "true" : "false")
+                }
+              />
+            </Row>
+
+            <Row
+              name="单句循环句间间隔"
+              desc="两句之间停留的留白时间，便于跟读模仿；范围 0 – 500ms。"
+              grow
+            >
+              <Slider
+                value={Number.isFinite(gap) ? gap : 200}
+                min={0}
+                max={500}
+                step={50}
+                ariaLabel="单句循环句间间隔"
+                format={(value) => `${value} ms`}
+                onChange={(value) =>
+                  setPref("playback.sentence_gap_ms", String(value))
+                }
+              />
+            </Row>
+          </Panel>
+
+          {/* ===== 字幕 ===== */}
+          <Panel
+            id="subtitle"
+            title="字幕"
+            desc="字幕显示、编码与时间轴偏移"
+            icon={Captions}
+            registerRef={registerSection}
+          >
+            <Row
+              name="显示字幕"
+              desc="在播放器画面下方显示当前句字幕；关闭后仅保留右侧字幕列表高亮。"
+            >
+              <Switch
+                checked={showSub}
+                ariaLabel="显示字幕"
+                onChange={(checked) =>
+                  setPref("subtitle.show", checked ? "true" : "false")
+                }
+              />
+            </Row>
+
+            <Row
+              name="默认字幕编码"
+              desc="加载字幕文件时优先使用的字符编码；自动识别失败时可手动切换。"
+            >
+              <Select
+                value={encoding}
+                options={ENCODING_OPTIONS}
+                ariaLabel="默认字幕编码"
+                onChange={(value) => setPref("subtitle.encoding", value)}
+              />
+            </Row>
+
+            <Row
+              name="字幕整体偏移"
+              desc="修正字幕与音频不同步，按 ±0.1s 步进；负值表示字幕提前。"
+              grow
+            >
+              <Slider
+                value={Math.round((Number.isFinite(offset) ? offset : 0) / 100)}
+                min={-100}
+                max={100}
+                step={1}
+                ariaLabel="字幕整体偏移"
+                format={(value) => formatOffset(value * 100)}
+                onChange={(value) => setPref("subtitle.offset_ms", String(value * 100))}
+              />
+            </Row>
+
+            <Row
+              name="播放时自动滚动跟随"
+              desc="当前句自动滚动到字幕列表中部；手动滚动后暂停跟随 3 秒再恢复。"
+            >
+              <Switch
+                checked={autoFollow}
+                ariaLabel="自动滚动跟随"
+                onChange={(checked) =>
+                  setPref("subtitle.auto_follow", checked ? "true" : "false")
+                }
+              />
+            </Row>
+          </Panel>
+
+          {/* ===== 外观 ===== */}
+          <Panel
+            id="appearance"
+            title="外观"
+            desc="主题与字幕字号 · 界面固定为简体中文"
+            icon={Palette}
+            registerRef={registerSection}
+          >
+            <Row
+              name="主题"
+              desc="跟随系统外观，或固定深色 / 浅色；手动选择后会记住，不再跟随系统。"
+            >
+              <Segmented
+                options={THEME_OPTIONS}
+                value={theme}
+                ariaLabel="主题"
+                onChange={(value) => setPref("appearance.theme", value)}
+              />
+            </Row>
+
+            <Row
+              name="字幕字号"
+              desc="播放器画面下方当前句字幕的字号大小。"
+            >
+              <Segmented
+                options={FONT_OPTIONS}
+                value={fontSize}
+                ariaLabel="字幕字号"
+                onChange={(value) => setPref("subtitle.font_size", value)}
+              />
+            </Row>
+          </Panel>
+
+          {/* ===== 存储与隐私 ===== */}
+          <Panel
+            id="storage"
+            title="存储与隐私"
+            desc="本机数据目录、缓存清理与隐私说明"
+            icon={HardDrive}
+            registerRef={registerSection}
+          >
+            <Row
+              name="素材副本占用"
+              desc="导入的素材与字幕副本，删除素材只影响应用副本，不影响你下载的原文件。"
+            >
+              <span className="set-value">{mediaText}</span>
+            </Row>
+
+            <Row
+              name="缓存占用"
+              desc="封面缩略图等临时文件，清空后不影响素材与字幕绑定。"
+            >
+              <span className="set-value">{cacheText}</span>
+              <Button
+                icon={<Trash2 size={14} />}
+                disabled={busy === "cache" || (storage?.cacheBytes ?? 0) === 0}
+                onClick={() => setConfirm("cache")}
+              >
+                清空缓存
+              </Button>
+            </Row>
+
+            <Row name="合计占用" desc="素材副本 + 缓存 + 数据库文件。">
+              <span className="set-value">{totalText}</span>
+            </Row>
+
+            <Row
+              name="数据目录"
+              desc="素材库、字幕绑定、播放进度与偏好均保存在此目录。"
+            >
+              <div className="path-chip" title={storage?.dataDir ?? ""}>
+                <FolderOpen size={13} />
+                <span className="path-text">{storage?.dataDir ?? "读取中…"}</span>
+              </div>
+              <Button
+                icon={<Copy size={14} />}
+                disabled={!storage}
+                onClick={() => void copyDataDir()}
+              >
+                复制路径
+              </Button>
+              <Button
+                icon={<FolderOpen size={14} />}
+                disabled={!storage}
+                onClick={() => void fsApi.openDataDir().catch(() => {})}
+              >
+                打开目录
+              </Button>
+            </Row>
+
+            <div className="set-notice">
+              <ShieldCheck size={15} />
+              <span>
+                EchoLoop 不联网、不上传任何文件与播放记录；素材库、字幕绑定与进度全部为本机数据。
+                删除素材只影响应用副本，不影响你下载的原文件；素材库与字幕绑定、播放进度也不会随偏好重置而丢失。
+              </span>
+            </div>
+          </Panel>
+
+          {/* ===== 快捷键 ===== */}
+          <Panel
+            id="shortcuts"
+            title="快捷键"
+            desc="仅桌面端生效，移动端无键盘操作"
+            icon={Keyboard}
+            registerRef={registerSection}
+          >
+            <div className="keys-table">
+              {SHORTCUTS.map((row) => (
+                <div className="key-row" key={row.action}>
+                  <span className="key-act">{row.action}</span>
+                  <span className="key-bind">
+                    {row.keys.map((key) => (
+                      <kbd key={key}>{key}</kbd>
+                    ))}
+                  </span>
+                </div>
+              ))}
+            </div>
+          </Panel>
+
+          {/* ===== 关于 ===== */}
+          <Panel
+            id="about"
+            title="关于"
+            desc="版本信息与偏好重置"
+            icon={Info}
+            registerRef={registerSection}
+          >
+            <div className="about-grid">
+              <div className="about-card">
+                <div className="k">应用版本</div>
+                <div className="v">EchoLoop {APP_VERSION}</div>
+              </div>
+              <div className="about-card">
+                <div className="k">技术基座</div>
+                <div className="v">Tauri 2 · React 19 · TypeScript</div>
+              </div>
+              <div className="about-card">
+                <div className="k">支持格式</div>
+                <div className="v">
+                  mp4 / mkv / webm · mp3 / m4a / aac / wav / flac / ogg
+                </div>
+              </div>
+              <div className="about-card">
+                <div className="k">字幕格式</div>
+                <div className="v">srt · vtt · 带时间轴纯文本</div>
+              </div>
+            </div>
+            <div className="about-actions">
+              <Button
+                variant="danger"
+                icon={<RotateCcw size={14} />}
+                disabled={busy === "reset"}
+                onClick={() => setConfirm("reset")}
+              >
+                重置全部偏好
+              </Button>
+            </div>
+          </Panel>
+        </div>
       </div>
+
+      {confirm === "cache" && (
+        <ConfirmDialog
+          open
+          title="清空缓存？"
+          description="缓存里是封面缩略图等临时文件，清空不会删除素材副本，也不会影响字幕绑定与播放进度。"
+          confirmText="清空缓存"
+          tone="danger"
+          onCancel={() => setConfirm(null)}
+          onConfirm={() => void clearCache()}
+        />
+      )}
+
+      {confirm === "reset" && (
+        <ConfirmDialog
+          open
+          title="重置全部偏好？"
+          description="语速、循环、字幕、主题与窗口偏好都会回到默认值；素材库、字幕绑定与播放进度不受影响。"
+          confirmText="重置偏好"
+          tone="danger"
+          onCancel={() => setConfirm(null)}
+          onConfirm={() => void doResetPrefs()}
+        />
+      )}
     </div>
   );
 }

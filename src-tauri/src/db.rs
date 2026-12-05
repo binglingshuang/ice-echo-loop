@@ -145,6 +145,14 @@ fn seed_default_preferences(conn: &Connection) -> rusqlite::Result<()> {
     tx.commit()
 }
 
+/// 重置全部偏好：清空后重新写入默认值，素材库与字幕绑定不受影响。
+pub fn reset_preferences(conn: &Connection) -> rusqlite::Result<()> {
+    let tx = conn.unchecked_transaction()?;
+    tx.execute("DELETE FROM preference", [])?;
+    tx.commit()?;
+    seed_default_preferences(conn)
+}
+
 /// 判断某个 key 是否是已登记的偏好项（命令层用它拒绝未知写入）。
 pub fn is_known_preference(key: &str) -> bool {
     DEFAULT_PREFERENCES.iter().any(|(k, _)| *k == key)
@@ -286,6 +294,49 @@ mod tests {
             .query_row("PRAGMA user_version", [], |r| r.get(0))
             .unwrap();
         assert_eq!(version, SCHEMA_VERSION);
+    }
+
+    #[test]
+    fn reset_preferences_restores_defaults_and_keeps_media() {
+        let conn = memory_db();
+        conn.execute("INSERT INTO media (id, title, file_name, path, type, added_at) \
+                      VALUES ('m1', 'keep', 'a.mp4', 'media/a.mp4', 'video', 0)", [])
+            .unwrap();
+        conn.execute(
+            "UPDATE preference SET value = '0.75' WHERE key = 'playback.speed'",
+            [],
+        )
+        .unwrap();
+        conn.execute(
+            "INSERT INTO preference (key, value) VALUES ('appearance.theme', 'dark') \
+             ON CONFLICT(key) DO UPDATE SET value = 'dark'",
+            [],
+        )
+        .unwrap();
+
+        reset_preferences(&conn).unwrap();
+
+        let speed: String = conn
+            .query_row(
+                "SELECT value FROM preference WHERE key = 'playback.speed'",
+                [],
+                |r| r.get(0),
+            )
+            .unwrap();
+        let theme: String = conn
+            .query_row(
+                "SELECT value FROM preference WHERE key = 'appearance.theme'",
+                [],
+                |r| r.get(0),
+            )
+            .unwrap();
+        assert_eq!(speed, "1.0");
+        assert_eq!(theme, "system");
+
+        let media: i64 = conn
+            .query_row("SELECT COUNT(*) FROM media WHERE id = 'm1'", [], |r| r.get(0))
+            .unwrap();
+        assert_eq!(media, 1, "重置偏好不应影响素材库");
     }
 
     #[test]

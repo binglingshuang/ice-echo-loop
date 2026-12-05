@@ -9,6 +9,8 @@ interface SegmentedProps<T extends string> {
   onChange: (value: T) => void;
   disabled?: boolean;
   ariaLabel?: string;
+  /** 附加类名，例如档位较多时允许换行。 */
+  className?: string;
 }
 
 export function Segmented<T extends string>({
@@ -17,10 +19,13 @@ export function Segmented<T extends string>({
   onChange,
   disabled = false,
   ariaLabel,
+  className,
 }: SegmentedProps<T>) {
   return (
     <div
-      className={`ui-seg${disabled ? " is-disabled" : ""}`}
+      className={`ui-seg${disabled ? " is-disabled" : ""}${
+        className ? ` ${className}` : ""
+      }`}
       role="radiogroup"
       aria-label={ariaLabel}
     >
