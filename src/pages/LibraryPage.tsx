@@ -106,7 +106,12 @@ export function LibraryPage({ view }: LibraryPageProps) {
         try {
           const src = await resolveMediaSrc(row.path);
           const meta = await probeMediaMeta(src, row.type === "video");
-          await mediaApi.setMeta(row.id, meta);
+          await mediaApi.setMeta(row.id, {
+            durationMs: meta.durationMs,
+            width: meta.width,
+            height: meta.height,
+            metaFailed: meta.failed,
+          });
           if (disposed) {
             return;
           }
