@@ -80,6 +80,7 @@ const DEFAULT_PREFERENCES: &[(&str, &str)] = &[
     ("appearance.theme", "system"),
     ("library.filter", "all"),
     ("library.sort", "recent"),
+    ("player.subtitle_width", "360"),
 ];
 
 /// 应用数据目录与数据库连接，作为 Tauri 托管状态。

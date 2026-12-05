@@ -164,6 +164,28 @@ pub fn media_rename(db: State<'_, Db>, id: String, title: String) -> Result<(), 
     })
 }
 
+/// 记录播放进度：`last_position_ms`、当前句序号与最近播放时间。
+#[tauri::command]
+pub fn media_set_progress(
+    db: State<'_, Db>,
+    id: String,
+    position_ms: i64,
+    cue_index: Option<i64>,
+) -> Result<(), AppError> {
+    let position = position_ms.max(0);
+    with_conn(&db, |conn| {
+        let changed = conn.execute(
+            "UPDATE media SET last_position_ms = ?2, last_cue_index = ?3, last_played_at = ?4 \
+             WHERE id = ?1",
+            rusqlite::params![id, position, cue_index, db::now_ms()],
+        )?;
+        if changed == 0 {
+            return Err(AppError::not_found("素材不存在"));
+        }
+        Ok(())
+    })
+}
+
 fn media_relative_paths(
     conn: &Connection,
     id: &str,

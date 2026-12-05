@@ -16,6 +16,13 @@ export const mediaApi = {
     call<void>("media_set_meta", { id, ...meta }),
   rename: (id: string, title: string) =>
     call<void>("media_rename", { id, title }),
+  /** 写播放位置与当前句序号，同时刷新最近播放时间。 */
+  setProgress: (id: string, positionMs: number, cueIndex: number | null) =>
+    call<void>("media_set_progress", {
+      id,
+      positionMs: Math.max(0, Math.round(positionMs)),
+      cueIndex,
+    }),
   remove: (id: string) => call<void>("media_remove", { id }),
   trash: (id: string) => call<void>("media_trash", { id }),
   /** 进入播放页前校验副本，返回 true 表示可用。 */

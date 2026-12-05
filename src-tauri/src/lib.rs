@@ -30,6 +30,7 @@ pub fn run() {
             commands::media_set_meta,
             commands::media_counts,
             commands::media_rename,
+            commands::media_set_progress,
             commands::media_remove,
             commands::media_trash,
             commands::media_check,

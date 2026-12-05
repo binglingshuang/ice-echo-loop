@@ -169,6 +169,12 @@ function filterByView(items: MediaRow[], view: LibraryView): MediaRow[] {
   return items;
 }
 
+/**
+ * 列表滚动位置按视图记住：进播放页再返回时仍停在原位置。
+ * 放在模块级，页面卸载重建后也能取回。
+ */
+const scrollMemory: Record<string, number> = {};
+
 export function LibraryPage({ view }: LibraryPageProps) {
   const copy = COPY[view];
   const version = useImportStore((state) => state.version);
@@ -285,6 +291,22 @@ export function LibraryPage({ view }: LibraryPageProps) {
       disposed = true;
     };
   }, [loading, version]);
+
+  // 从播放页返回时恢复上次滚动位置（虚拟列表按总高度估算，等一帧再设）。
+  useEffect(() => {
+    if (loading) {
+      return;
+    }
+    const element = scrollRef.current;
+    if (!element) {
+      return;
+    }
+    const target = scrollMemory[view] ?? 0;
+    const frame = requestAnimationFrame(() => {
+      element.scrollTop = target;
+    });
+    return () => cancelAnimationFrame(frame);
+  }, [loading, view]);
 
   const inView = filterByView(items, view);
   const keyword = query.trim().toLowerCase();
@@ -663,7 +685,13 @@ export function LibraryPage({ view }: LibraryPageProps) {
       )}
 
       {!loading && visible.length > 0 && (
-        <div className="table-wrap" ref={scrollRef}>
+        <div
+          className="table-wrap"
+          ref={scrollRef}
+          onScroll={(event) => {
+            scrollMemory[view] = event.currentTarget.scrollTop;
+          }}
+        >
           <div
             className="table-body"
             style={{ height: virtualizer.getTotalSize() }}
