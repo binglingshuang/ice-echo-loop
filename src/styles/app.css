@@ -522,6 +522,52 @@ h1 {
   font-size: var(--font-sm);
 }
 
+/* 画面下方当前句字幕（D-27）：半透明底、最多 3 行、字号三档 */
+.stage-caption {
+  position: absolute;
+  right: 6%;
+  bottom: 22px;
+  left: 6%;
+  display: flex;
+  justify-content: center;
+  max-height: 25%;
+  overflow: hidden;
+  pointer-events: none;
+}
+
+.stage-caption-text {
+  display: -webkit-box;
+  max-width: 100%;
+  margin: 0;
+  padding: 6px 14px;
+  overflow: hidden;
+  border: 1px solid rgba(255, 255, 255, 0.06);
+  border-radius: var(--radius-sm);
+  background: rgba(8, 10, 14, 0.46);
+  color: #f4f6fb;
+  font-weight: 500;
+  line-height: 1.35;
+  text-align: center;
+  text-shadow: 0 2px 14px rgba(0, 0, 0, 0.9);
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+  -webkit-box-orient: vertical;
+  -webkit-line-clamp: 3;
+  backdrop-filter: blur(6px);
+}
+
+.stage-caption.is-small .stage-caption-text {
+  font-size: 16px;
+}
+
+.stage-caption.is-medium .stage-caption-text {
+  font-size: 21px;
+}
+
+.stage-caption.is-large .stage-caption-text {
+  font-size: 27px;
+}
+
 .stage-error {
   position: absolute;
   display: flex;
@@ -753,6 +799,39 @@ h1 {
   cursor: not-allowed;
 }
 
+/* 画面字幕：开关高亮 + 字号档位按钮 */
+.caption-ctl {
+  display: flex;
+  flex: 0 0 auto;
+  gap: 2px;
+  align-items: center;
+}
+
+.console-icon.is-on {
+  background: var(--accent-soft);
+  color: var(--accent-text);
+}
+
+.caption-size {
+  min-width: 22px;
+  height: 22px;
+  padding: 0 5px;
+  border-radius: 5px;
+  color: var(--muted);
+  font-size: var(--font-xs);
+  line-height: 1;
+}
+
+.caption-size:hover:not(:disabled) {
+  background: var(--hover-bg);
+  color: var(--text);
+}
+
+.caption-size:disabled {
+  opacity: 0.4;
+  cursor: not-allowed;
+}
+
 .volume {
   display: flex;
   flex: 0 0 auto;
@@ -849,10 +928,29 @@ h1 {
 }
 
 .panel-foot {
+  display: flex;
+  gap: var(--space-2);
+  align-items: center;
+  justify-content: space-between;
   padding: 8px 14px;
   border-top: 1px solid var(--line-soft);
   color: var(--muted);
   font-size: var(--font-xs);
+}
+
+/* 临时互换单击 / 双击行为（正式设置项在 D-36） */
+.panel-foot-switch {
+  flex: 0 0 auto;
+  padding: 1px 6px;
+  border: 1px solid var(--line);
+  border-radius: var(--radius-pill);
+  color: var(--text-2);
+  font-size: var(--font-xs);
+}
+
+.panel-foot-switch:hover {
+  border-color: var(--accent);
+  color: var(--accent-text);
 }
 
 .panel-tools {

@@ -30,6 +30,13 @@ import {
   type SubtitleRow,
 } from "../api";
 import { navigate } from "../app/router";
+import {
+  CAPTION_SIZE_LABEL,
+  CAPTION_SIZES,
+  StageCaption,
+  parseCaptionSize,
+  type CaptionSize,
+} from "../components/StageCaption";
 import { SubtitlePanel } from "../components/SubtitlePanel";
 import { useImportStore } from "../ui/importStore";
 import { resolveMediaSrc } from "../lib/mediaSrc";
@@ -115,6 +122,9 @@ export function PlayerPage({ id }: PlayerPageProps) {
   const [cuesLoading, setCuesLoading] = useState(false);
   const [subtitleBusy, setSubtitleBusy] = useState(false);
   const [activeCue, setActiveCue] = useState(-1);
+  // 画面下方字幕（D-27）：整体开关与字号三档，存偏好跨素材沿用。
+  const [captionOn, setCaptionOn] = useState(true);
+  const [captionSize, setCaptionSize] = useState<CaptionSize>("medium");
   // 重试时重建媒体元素，避开上一次的 error 状态。
   const [reloadKey, setReloadKey] = useState(0);
   const [panelWidth, setPanelWidth] = useState(PANEL_DEFAULT);
@@ -129,6 +139,8 @@ export function PlayerPage({ id }: PlayerPageProps) {
   const [muted, setMuted] = useState(false);
   const [speed, setSpeed] = useState(1);
   const [loopAll, setLoopAll] = useState(false);
+  // 句子单击 / 双击行为，默认「单击跳转、双击连续播放」，可临时互换（D-36 接正式设置项）
+  const [clickAction, setClickAction] = useState<"seek" | "play">("seek");
   const lastVolumeRef = useRef(1);
   const videoRef = useRef<HTMLVideoElement>(null);
   const dragRef = useRef<{ startX: number; startWidth: number } | null>(null);
@@ -211,8 +223,12 @@ export function PlayerPage({ id }: PlayerPageProps) {
         if (Number.isFinite(saved) && saved > 0) {
           setPanelWidth(clampPanel(saved));
         }
+        // 画面字幕：开关与字号都按偏好恢复（默认开、中号）。
+        setCaptionOn(prefs["subtitle.show"] !== "false");
+        setCaptionSize(parseCaptionSize(prefs["subtitle.font_size"]));
         // 关闭「记住播放位置」时既不恢复也不回写。
         rememberRef.current = prefs["playback.remember_position"] !== "false";
+        setClickAction(prefs["playback.click_action"] === "play" ? "play" : "seek");
       })
       .catch(() => {
         // 读取失败时保持默认宽度。
@@ -528,6 +544,29 @@ export function PlayerPage({ id }: PlayerPageProps) {
     }
   }
 
+  /**
+   * 从该句起连续播放：退出单句 / 整段循环后接着往下播。
+   * D-31 接入单句循环后，这里还要把循环模式清成不循环。
+   */
+  function playFromCue(cue: CueRow) {
+    seekToCue(cue);
+    if (loopAll) {
+      setLoopAll(false);
+    }
+  }
+
+  /** 临时互换单击 / 双击行为，选择写入偏好，验证期间切换页面也保持。 */
+  function toggleClickAction() {
+    const next = clickAction === "seek" ? "play" : "seek";
+    setClickAction(next);
+    void prefApi.set("playback.click_action", next).catch(() => {});
+    toast.info(
+      next === "seek"
+        ? "单击跳转 · 双击连续播放"
+        : "单击连续播放 · 双击跳转",
+    );
+  }
+
   function jumpCue(delta: number) {
     const list = cuesRef.current;
     if (list.length === 0) {
@@ -817,6 +856,22 @@ export function PlayerPage({ id }: PlayerPageProps) {
     toast.info(next ? "循环：整段循环" : "循环：不循环");
   }
 
+  /** 画面字幕整体开关：只影响画面，右侧时间轴与高亮保持原样。 */
+  function toggleCaption() {
+    const next = !captionOn;
+    setCaptionOn(next);
+    void prefApi.set("subtitle.show", next ? "true" : "false").catch(() => {});
+  }
+
+  /** 字号按 小 → 中 → 大 循环，选择写入偏好，换素材与重启后沿用。 */
+  function cycleCaptionSize() {
+    const next =
+      CAPTION_SIZES[(CAPTION_SIZES.indexOf(captionSize) + 1) % CAPTION_SIZES.length];
+    setCaptionSize(next);
+    void prefApi.set("subtitle.font_size", next).catch(() => {});
+    toast.info(`画面字幕字号：${CAPTION_SIZE_LABEL[next]}`);
+  }
+
   /** 把当前位置写回库内；`force` 为 false 时按 3s 节流后的调用方自行判断。 */
   function saveProgress(force = false) {
     const element = videoRef.current;
@@ -944,6 +999,18 @@ export function PlayerPage({ id }: PlayerPageProps) {
     playStatus === "maybe" && !unsupported && !probeBlocked && !hintClosed;
 
   const totalMs = durationMs > 0 ? durationMs : 0;
+  const captionAvailable = subtitle != null && cues.length > 0;
+  const captionText =
+    captionOn &&
+    captionAvailable &&
+    activeCue >= 0 &&
+    activeCue < cues.length &&
+    src != null &&
+    !failed &&
+    !lost &&
+    !probeBlocked
+      ? cues[activeCue].text
+      : "";
   const shownMs = scrubMs ?? currentMs;
   const shownPct =
     totalMs > 0 ? Math.min(100, Math.max(0, (shownMs / totalMs) * 100)) : 0;
@@ -1090,6 +1157,9 @@ export function PlayerPage({ id }: PlayerPageProps) {
               {!src && !failed && !probeBlocked && !lost && (
                 <div className="stage-hint">正在打开副本…</div>
               )}
+
+              {/* 画面下方当前句：与右侧高亮共用同一个当前句序号，偏移接入后自动同步 */}
+              <StageCaption text={captionText} size={captionSize} />
 
               {showFormatHint && !lost && (
                 <div className="stage-banner" role="status">
@@ -1295,6 +1365,32 @@ export function PlayerPage({ id }: PlayerPageProps) {
                 />
               </div>
 
+              <div className="caption-ctl">
+                <button
+                  type="button"
+                  className={`console-icon${captionOn ? " is-on" : ""}`}
+                  title={
+                    captionOn
+                      ? "画面字幕：开（点击关闭，右侧时间轴不受影响）"
+                      : "画面字幕：关（点击在画面上显示）"
+                  }
+                  aria-pressed={captionOn}
+                  disabled={!captionAvailable}
+                  onClick={toggleCaption}
+                >
+                  <Captions size={15} />
+                </button>
+                <button
+                  type="button"
+                  className="caption-size"
+                  title="画面字幕字号：小 / 中 / 大（点击切换）"
+                  disabled={!captionAvailable || !captionOn}
+                  onClick={cycleCaptionSize}
+                >
+                  {CAPTION_SIZE_LABEL[captionSize]}
+                </button>
+              </div>
+
               <button
                 type="button"
                 className="console-icon"
@@ -1336,9 +1432,12 @@ export function PlayerPage({ id }: PlayerPageProps) {
           activeIndex={activeCue}
           loading={cuesLoading}
           busy={subtitleBusy}
+          clickAction={clickAction}
           onLoadSubtitle={() => void pickSubtitle()}
           onEncodingChange={(value) => void changeEncoding(value)}
           onSeekCue={seekToCue}
+          onPlayFromCue={playFromCue}
+          onToggleClickAction={toggleClickAction}
         />
       </div>
     </div>
