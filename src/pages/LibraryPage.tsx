@@ -8,6 +8,7 @@ import {
   Play,
   RotateCcw,
   Search,
+  TriangleAlert,
   Upload,
 } from "lucide-react";
 import { useVirtualizer } from "@tanstack/react-virtual";
@@ -185,6 +186,8 @@ export function LibraryPage({ view }: LibraryPageProps) {
   const bump = useImportStore((state) => state.bump);
   const [items, setItems] = useState<MediaRow[]>([]);
   const [loading, setLoading] = useState(true);
+  const [loadError, setLoadError] = useState(false);
+  const [reloadTick, setReloadTick] = useState(0);
   const [query, setQuery] = useState("");
   const [filter, setFilter] = useState<ChipState>(() =>
     parseChip(getPref("library.filter")) ?? { type: "all", noSub: false },
@@ -215,6 +218,7 @@ export function LibraryPage({ view }: LibraryPageProps) {
   useEffect(() => {
     let disposed = false;
     setLoading(true);
+    setLoadError(false);
     mediaApi
       .list()
       .then((rows) => {
@@ -223,7 +227,10 @@ export function LibraryPage({ view }: LibraryPageProps) {
         }
       })
       .catch(() => {
-        // 错误提示已由 api 层 toast 展示。
+        // 具体原因已由 api 层 toast 展示；这里留住页面状态，避免错当「空库」。
+        if (!disposed) {
+          setLoadError(true);
+        }
       })
       .finally(() => {
         if (!disposed) {
@@ -233,7 +240,7 @@ export function LibraryPage({ view }: LibraryPageProps) {
     return () => {
       disposed = true;
     };
-  }, [version]);
+  }, [version, reloadTick]);
 
   // 列表重载（导入、重新导入、重命名等）后允许对之前失败过的条目重试元信息。
   useEffect(() => {
@@ -701,7 +708,7 @@ export function LibraryPage({ view }: LibraryPageProps) {
         </button>
       </div>
 
-      {!loading && visible.length > 0 && (
+      {!loading && !loadError && visible.length > 0 && (
         <div className="table-head">
           <span>素材</span>
           <span>时长</span>
@@ -711,12 +718,47 @@ export function LibraryPage({ view }: LibraryPageProps) {
         </div>
       )}
 
-      {loading && <div className="empty">正在读取素材库…</div>}
+      {loading && (
+        <div className="state-block" role="status" aria-live="polite">
+          <FolderOpen size={24} />
+          <div>
+            正在读取素材库
+            <span className="state-dots" aria-hidden="true">
+              <i />
+              <i />
+              <i />
+            </span>
+          </div>
+          <small>素材较多时首次读取会多花一点时间</small>
+        </div>
+      )}
 
-      {!loading && visible.length === 0 && (
-        <div className="empty">
+      {!loading && loadError && (
+        <div className="state-block is-error" role="alert">
+          <TriangleAlert size={24} />
+          <div>素材库读取失败</div>
+          <small>
+            数据库可能被其他程序占用，或数据目录暂时不可访问；重试一次，仍失败可到设置页确认数据目录是否存在。
+          </small>
+          <div className="state-action">
+            <Button
+              variant="secondary"
+              icon={<RotateCcw size={14} />}
+              onClick={() => setReloadTick((value) => value + 1)}
+            >
+              重新读取
+            </Button>
+          </div>
+        </div>
+      )}
+
+      {!loading && !loadError && visible.length === 0 && (
+        <div className="state-block">
           <FolderOpen size={26} />
           <div>{isEmptyLibrary ? copy.empty : "没有匹配的素材"}</div>
+          {!isEmptyLibrary && (
+            <small>换一个关键词，或把筛选切回「全部」</small>
+          )}
 
           {import.meta.env.DEV && view === "all" && isEmptyLibrary && (
             <>
@@ -739,7 +781,7 @@ export function LibraryPage({ view }: LibraryPageProps) {
         </div>
       )}
 
-      {!loading && visible.length > 0 && (
+      {!loading && !loadError && visible.length > 0 && (
         <div
           className="table-wrap"
           ref={scrollRef}
@@ -777,14 +819,14 @@ export function LibraryPage({ view }: LibraryPageProps) {
                       )}
                     </div>
                     <div className="cell-main">
-                      <div className="cell-name" title={item.fileName}>
+                      <div className="cell-name" title={item.title}>
                         {item.title}
                       </div>
                       <div
                         className="cell-file"
                         title={
                           item.width && item.height
-                            ? `${item.width}×${item.height}`
+                            ? `${item.fileName} · ${item.width}×${item.height}`
                             : item.fileName
                         }
                       >

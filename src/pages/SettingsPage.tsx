@@ -577,7 +577,7 @@ export function SettingsPage() {
         <ConfirmDialog
           open
           title="重置全部偏好？"
-          description="语速、循环、字幕、主题与窗口偏好都会回到默认值；素材库、字幕绑定与播放进度不受影响。"
+          description="语速、循环、字幕、主题与分栏宽度都会回到默认值；素材库、字幕绑定、播放进度与窗口位置不受影响。"
           confirmText="重置偏好"
           tone="danger"
           onCancel={() => setConfirm(null)}

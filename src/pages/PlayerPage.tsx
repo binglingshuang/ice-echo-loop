@@ -59,6 +59,7 @@ import {
 import { Tooltip } from "../ui/Tooltip";
 import { Button } from "../ui/Button";
 import { toast } from "../ui/toast";
+import { useTitleStore } from "../ui/titleStore";
 import { getPref, setPref, usePref } from "../ui/prefsStore";
 
 interface PlayerPageProps {
@@ -216,9 +217,20 @@ export function PlayerPage({ id }: PlayerPageProps) {
   const offsetRef = useRef(0);
   offsetRef.current = offsetMs;
   const bumpImport = useImportStore((state) => state.bump);
+  const setTitleMedia = useTitleStore((state) => state.setMedia);
   // 字幕自动滚动跟随：设置页关闭后，播放中不再滚动列表，也不出现「暂停跟随」浮标。
   const autoFollow = usePref("subtitle.auto_follow") !== "false";
   rowRef.current = row;
+
+  // 标题栏显示当前素材名（超长标题在芯片里省略，悬停看全文）。
+  useEffect(() => {
+    setTitleMedia(
+      row ? row.title : null,
+      row?.type === "audio" ? "audio" : "video",
+    );
+  }, [row?.id, row?.title, row?.type, setTitleMedia]);
+
+  useEffect(() => () => setTitleMedia(null), [setTitleMedia]);
 
   const waveBars = useMemo(
     () => buildWaveform(row?.title ?? row?.fileName ?? "", 56),
@@ -1343,7 +1355,11 @@ export function PlayerPage({ id }: PlayerPageProps) {
   if (copyState === "checking") {
     return (
       <div className="player-page player-page--center">
-        <div className="empty">正在校验素材副本…</div>
+        <div className="state-block" role="status" aria-live="polite">
+          <FileWarning size={24} />
+          <div>正在校验素材副本</div>
+          <small>确认应用目录里的副本还在，再打开播放器</small>
+        </div>
       </div>
     );
   }

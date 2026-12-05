@@ -1,6 +1,6 @@
 {
   "$schema": "https://schema.tauri.app/config/2",
-  "productName": "echo-loop",
+  "productName": "EchoLoop",
   "version": "0.1.0",
   "identifier": "com.bingl.echo-loop",
   "build": {
@@ -18,6 +18,7 @@
         "minWidth": 960,
         "minHeight": 640,
         "center": true,
+        "visible": false,
         "decorations": false,
         "resizable": true
       }
@@ -32,13 +33,26 @@
   },
   "bundle": {
     "active": true,
-    "targets": "all",
+    "targets": ["nsis"],
+    "publisher": "EchoLoop",
+    "copyright": "© 2026 EchoLoop",
+    "category": "Education",
+    "shortDescription": "本地音视频精听练习工具",
+    "longDescription": "EchoLoop 是一款本地优先的外语音频 / 视频精听播放器：自动匹配字幕、逐句循环、变速与偏移微调，全部素材只保存在本机。",
     "icon": [
       "icons/32x32.png",
       "icons/128x128.png",
       "icons/128x128@2x.png",
       "icons/icon.icns",
       "icons/icon.ico"
-    ]
+    ],
+    "windows": {
+      "nsis": {
+        "installMode": "currentUser",
+        "installerHooks": "windows/hooks.nsh",
+        "languages": ["SimpChinese", "English"],
+        "displayLanguageSelector": true
+      }
+    }
   }
 }

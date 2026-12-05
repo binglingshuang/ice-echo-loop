@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState } from "react";
+import { useEffect, useMemo, useRef, useState } from "react";
 import { useVirtualizer } from "@tanstack/react-virtual";
 import { ArrowDownToLine, Captions, FilePlus2 } from "lucide-react";
 import type { CueRow, SubtitleRow } from "../api/types";
@@ -65,7 +65,11 @@ export function SubtitlePanel({
     overscan: 10,
   });
 
-  const hasBrokenChars = cues.some((cue) => cue.text.includes("\uFFFD"));
+  // 10 万句量级时这次扫描不能跟着高亮一起每次重算，只随字幕内容变化。
+  const hasBrokenChars = useMemo(
+    () => cues.some((cue) => cue.text.includes("\uFFFD")),
+    [cues],
+  );
 
   function clearResumeTimer() {
     if (resumeTimerRef.current != null) {
@@ -213,7 +217,20 @@ export function SubtitlePanel({
         </div>
       )}
 
-      {loading && <div className="panel-empty">正在读取字幕…</div>}
+      {loading && (
+        <div className="state-block panel-state" role="status" aria-live="polite">
+          <Captions size={22} />
+          <div>
+            正在读取字幕
+            <span className="state-dots" aria-hidden="true">
+              <i />
+              <i />
+              <i />
+            </span>
+          </div>
+          <small>句数很多时（如 10 万句）需要几秒钟，完成后自动跳到当前句</small>
+        </div>
+      )}
 
       {!loading && !subtitle && (
         <div className="panel-empty">
@@ -232,7 +249,15 @@ export function SubtitlePanel({
         </div>
       )}
 
-      {!loading && subtitle && (
+      {!loading && subtitle && cues.length === 0 && (
+        <div className="panel-empty">
+          <Captions size={22} />
+          <span>这份字幕里没有可用的句子</span>
+          <small>换一个 srt / vtt 文件，或检查时间轴格式是否正确</small>
+        </div>
+      )}
+
+      {!loading && subtitle && cues.length > 0 && (
         <div className="cue-wrap">
           <div className="cue-list" ref={scrollRef} onScroll={handleScroll}>
             <div

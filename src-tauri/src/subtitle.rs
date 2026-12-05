@@ -285,6 +285,47 @@ fn parse_time(raw: &str) -> Option<i64> {
 mod tests {
     use super::*;
 
+    /// D-42 性能验收：10 万句 srt 的解析耗时（解析在命令线程上跑，直接决定加载白屏时长）。
+    /// 用 `cargo test --release -- --ignored --nocapture perf_parse_100k` 手动跑。
+    #[test]
+    #[ignore = "性能验收用，手动执行"]
+    fn perf_parse_100k_srt() {
+        use std::time::Instant;
+
+        let mut raw = String::with_capacity(17 * 1024 * 1024);
+        for i in 0..100_000 {
+            let start = i * 3;
+            raw.push_str(&format!(
+                "{}\n{:02}:{:02}:{:02},000 --> {:02}:{:02}:{:02},600\n这是用于性能验收的一句中文字幕，长度接近真实素材里的常规句长。\n\n",
+                i + 1,
+                start / 3600,
+                (start % 3600) / 60,
+                start % 60,
+                start / 3600,
+                (start % 3600) / 60,
+                start % 60,
+            ));
+        }
+
+        let parse_start = Instant::now();
+        let cues = parse(&raw, "srt").unwrap();
+        let parse_cost = parse_start.elapsed();
+
+        println!(
+            "10 万句 srt：{:.1} MB / 解析 {:?} / {} 句",
+            raw.len() as f64 / 1024.0 / 1024.0,
+            parse_cost,
+            cues.len()
+        );
+
+        assert_eq!(cues.len(), 100_000);
+        assert!(
+            parse_cost.as_millis() < 2_000,
+            "10 万句解析应低于 2 秒，实际 {:?}",
+            parse_cost
+        );
+    }
+
     #[test]
     fn parses_standard_srt_with_bom_and_crlf() {
         let raw = "\u{feff}1\r\n00:00:01,000 --> 00:00:02,500\r\nHello\r\n\r\n\

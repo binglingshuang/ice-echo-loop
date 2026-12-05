@@ -2,12 +2,15 @@ import {
   ArrowLeft,
   AudioWaveform,
   ChevronRight,
+  FileAudio,
+  FileVideo,
   Minus,
   Square,
   X,
 } from "lucide-react";
 import { getCurrentWindow } from "@tauri-apps/api/window";
 import { navigate, type Route } from "../app/router";
+import { useTitleStore } from "../ui/titleStore";
 
 interface TitleBarProps {
   breadcrumb: string[];
@@ -16,6 +19,8 @@ interface TitleBarProps {
 
 export function TitleBar({ breadcrumb, backTo }: TitleBarProps) {
   const appWindow = getCurrentWindow();
+  const media = useTitleStore((state) => state.media);
+  const kind = useTitleStore((state) => state.kind);
 
   return (
     <header className="titlebar" data-tauri-drag-region>
@@ -46,6 +51,15 @@ export function TitleBar({ breadcrumb, backTo }: TitleBarProps) {
           </span>
         ))}
       </div>
+
+      {/* 当前素材名：超长标题在这里省略，悬停看全文（D-41） */}
+      {media && (
+        <div className="file-chip" title={media}>
+          <span className="file-chip-dot" aria-hidden="true" />
+          {kind === "audio" ? <FileAudio size={13} /> : <FileVideo size={13} />}
+          <span className="file-chip-name">{media}</span>
+        </div>
+      )}
 
       <div className="tb-right">
         <div className="win-controls">

@@ -3,7 +3,7 @@
 //! 数据库固定落在 `<appDataDir>/echoloop.db`，素材副本目录为 `<appDataDir>/media/`，
 //! 缓存目录为 `<appDataDir>/cache/`。迁移以 `PRAGMA user_version` 驱动，可重复执行。
 
-use rusqlite::Connection;
+use rusqlite::{Connection, OptionalExtension};
 use std::fs;
 use std::path::{Path, PathBuf};
 use std::sync::Mutex;
@@ -11,7 +11,7 @@ use std::time::{SystemTime, UNIX_EPOCH};
 use tauri::{AppHandle, Manager};
 
 /// 当前数据库结构版本，写入 `PRAGMA user_version`。
-pub const SCHEMA_VERSION: i64 = 2;
+pub const SCHEMA_VERSION: i64 = 3;
 
 /// 第一个版本的全部表与索引。
 const SCHEMA_V1: &str = r#"
@@ -67,6 +67,15 @@ CREATE INDEX IF NOT EXISTS idx_subtitle_media ON subtitle (media_id);
 
 /// v2：记录格式兼容性探测结果（`ok` / `maybe` / `no`，NULL 表示尚未探测）。
 const SCHEMA_V2: &str = "ALTER TABLE media ADD COLUMN play_status TEXT;";
+
+/// v3：窗口尺寸位置与分栏等界面状态（单行 JSON），与偏好分开存放，
+/// 这样「重置全部偏好」不会把窗口位置也抹掉。
+const SCHEMA_V3: &str = r#"
+CREATE TABLE IF NOT EXISTS window_state (
+    id    INTEGER PRIMARY KEY CHECK (id = 1),
+    state TEXT NOT NULL
+);
+"#;
 
 /// 首次启动写入的默认偏好（已存在的 key 不覆盖）。
 const DEFAULT_PREFERENCES: &[(&str, &str)] = &[
@@ -126,6 +135,12 @@ pub fn migrate(conn: &Connection) -> rusqlite::Result<()> {
 
     if version < 2 {
         conn.execute_batch(SCHEMA_V2)?;
+        conn.pragma_update(None, "user_version", 2)?;
+        version = 2;
+    }
+
+    if version < 3 {
+        conn.execute_batch(SCHEMA_V3)?;
         conn.pragma_update(None, "user_version", SCHEMA_VERSION)?;
     }
 
@@ -156,6 +171,26 @@ pub fn reset_preferences(conn: &Connection) -> rusqlite::Result<()> {
 /// 判断某个 key 是否是已登记的偏好项（命令层用它拒绝未知写入）。
 pub fn is_known_preference(key: &str) -> bool {
     DEFAULT_PREFERENCES.iter().any(|(k, _)| *k == key)
+}
+
+// ---------- 窗口状态（D-43） ----------
+
+/// 读取上次关闭时的窗口状态 JSON；没有记录时返回 `None`。
+pub fn load_window_state(conn: &Connection) -> rusqlite::Result<Option<String>> {
+    conn.query_row("SELECT state FROM window_state WHERE id = 1", [], |row| {
+        row.get(0)
+    })
+    .optional()
+}
+
+/// 写入窗口状态 JSON（单行覆盖）。
+pub fn save_window_state(conn: &Connection, state: &str) -> rusqlite::Result<()> {
+    conn.execute(
+        "INSERT INTO window_state (id, state) VALUES (1, ?1) \
+         ON CONFLICT(id) DO UPDATE SET state = excluded.state",
+        [state],
+    )?;
+    Ok(())
 }
 
 #[allow(dead_code)] // 命令层（D-03）接入后使用
@@ -202,7 +237,10 @@ mod tests {
             .unwrap();
         tables.retain(|name| !name.starts_with("sqlite_"));
 
-        assert_eq!(tables, vec!["cue", "media", "preference", "subtitle"]);
+        assert_eq!(
+            tables,
+            vec!["cue", "media", "preference", "subtitle", "window_state"]
+        );
 
         let indexes: Vec<String> = conn
             .prepare(
@@ -340,6 +378,23 @@ mod tests {
     }
 
     #[test]
+    fn window_state_round_trip_and_survives_pref_reset() {
+        let conn = memory_db();
+        assert!(load_window_state(&conn).unwrap().is_none());
+
+        save_window_state(&conn, r#"{"x":10,"y":20,"width":1280,"height":800}"#).unwrap();
+        save_window_state(&conn, r#"{"x":30,"y":40,"width":1280,"height":800}"#).unwrap();
+        assert_eq!(
+            load_window_state(&conn).unwrap().as_deref(),
+            Some(r#"{"x":30,"y":40,"width":1280,"height":800}"#)
+        );
+
+        // 重置偏好不应清掉窗口位置，两者是不同表。
+        reset_preferences(&conn).unwrap();
+        assert!(load_window_state(&conn).unwrap().is_some());
+    }
+
+    #[test]
     fn cue_cascade_deletes_with_subtitle() {
         let conn = memory_db();
         conn.execute(
@@ -367,5 +422,85 @@ mod tests {
             .query_row("SELECT COUNT(*) FROM cue", [], |r| r.get(0))
             .unwrap();
         assert_eq!(cues, 0);
+    }
+
+    /// D-42 性能验收：10 万句的读取 + 序列化耗时。
+    /// 用 `cargo test --release -- --ignored --nocapture perf_100k_cues` 手动跑。
+    #[test]
+    #[ignore = "性能验收用，手动执行"]
+    fn perf_100k_cues_query_and_serialize() {
+        use std::time::Instant;
+
+        let conn = memory_db();
+        conn.execute(
+            "INSERT INTO media (id, title, file_name, path, type, added_at) \
+             VALUES ('m1', 'long', 'long.mp4', 'media/long.mp4', 'video', 0)",
+            [],
+        )
+        .unwrap();
+        conn.execute(
+            "INSERT INTO subtitle (id, media_id, path, format, line_count) \
+             VALUES ('s1', 'm1', 'media/long.srt', 'srt', 100000)",
+            [],
+        )
+        .unwrap();
+
+        let insert_start = Instant::now();
+        let tx = conn.unchecked_transaction().unwrap();
+        {
+            let mut stmt = tx
+                .prepare(
+                    "INSERT INTO cue (subtitle_id, \"index\", start_ms, end_ms, text) \
+                     VALUES ('s1', ?1, ?2, ?3, ?4)",
+                )
+                .unwrap();
+            for i in 0..100_000i64 {
+                stmt.execute(rusqlite::params![
+                    i,
+                    i * 3_000,
+                    i * 3_000 + 2_600,
+                    "这是用于性能验收的一句中文字幕，长度接近真实素材的常规句长。"
+                ])
+                .unwrap();
+            }
+        }
+        tx.commit().unwrap();
+        let insert = insert_start.elapsed();
+
+        let query_start = Instant::now();
+        let mut stmt = conn
+            .prepare(
+                "SELECT c.\"index\", c.start_ms, c.end_ms, c.text FROM cue c \
+                 JOIN subtitle s ON s.id = c.subtitle_id \
+                 WHERE s.media_id = ?1 ORDER BY c.\"index\"",
+            )
+            .unwrap();
+        let rows: Vec<(i64, i64, i64, String)> = stmt
+            .query_map(["m1"], |row| {
+                Ok((row.get(0)?, row.get(1)?, row.get(2)?, row.get(3)?))
+            })
+            .unwrap()
+            .collect::<Result<_, _>>()
+            .unwrap();
+        let query = query_start.elapsed();
+
+        let encode_start = Instant::now();
+        let json = serde_json::to_string(&rows).unwrap();
+        let encode = encode_start.elapsed();
+
+        println!(
+            "10 万句：写入 {:?} / 读取 {:?} / 序列化 {:?} / JSON {:.1} MB",
+            insert,
+            query,
+            encode,
+            json.len() as f64 / 1024.0 / 1024.0
+        );
+
+        assert_eq!(rows.len(), 100_000);
+        assert!(
+            query.as_millis() < 1_000,
+            "10 万句读取应远低于 1 秒，实际 {:?}",
+            query
+        );
     }
 }
