@@ -38,20 +38,23 @@ fn map_media(row: &rusqlite::Row<'_>) -> rusqlite::Result<MediaRow> {
         last_cue_index: row.get("last_cue_index")?,
         meta_failed: row.get::<_, i64>("meta_failed")? != 0,
         missing: row.get::<_, i64>("missing")? != 0,
+        subtitle_id: row.get("subtitle_id")?,
+        subtitle_line_count: row.get("subtitle_line_count")?,
     })
 }
 
-const MEDIA_COLUMNS: &str = "id, title, file_name, path, source_path, hash, type, \
-     duration_ms, size, width, height, added_at, last_played_at, last_position_ms, \
-     last_cue_index, meta_failed, missing";
+const MEDIA_SELECT: &str = "SELECT m.id, m.title, m.file_name, m.path, m.source_path, m.hash, \
+     m.type, m.duration_ms, m.size, m.width, m.height, m.added_at, m.last_played_at, \
+     m.last_position_ms, m.last_cue_index, m.meta_failed, m.missing, \
+     s.id AS subtitle_id, s.line_count AS subtitle_line_count \
+     FROM media m LEFT JOIN subtitle s ON s.media_id = m.id";
 
 // ---------- media ----------
 
 #[tauri::command]
 pub fn media_list(db: State<'_, Db>) -> Result<Vec<MediaRow>, AppError> {
     with_conn(&db, |conn| {
-        let mut stmt =
-            conn.prepare(&format!("SELECT {MEDIA_COLUMNS} FROM media ORDER BY added_at DESC"))?;
+        let mut stmt = conn.prepare(&format!("{MEDIA_SELECT} ORDER BY m.added_at DESC"))?;
         let rows = stmt
             .query_map([], map_media)?
             .collect::<rusqlite::Result<Vec<_>>>()?;
@@ -62,13 +65,31 @@ pub fn media_list(db: State<'_, Db>) -> Result<Vec<MediaRow>, AppError> {
 #[tauri::command]
 pub fn media_get(db: State<'_, Db>, id: String) -> Result<MediaRow, AppError> {
     with_conn(&db, |conn| {
-        conn.query_row(
-            &format!("SELECT {MEDIA_COLUMNS} FROM media WHERE id = ?1"),
-            [&id],
-            map_media,
-        )
-        .optional()?
-        .ok_or_else(|| AppError::not_found("素材不存在"))
+        conn.query_row(&format!("{MEDIA_SELECT} WHERE m.id = ?1"), [&id], map_media)
+            .optional()?
+            .ok_or_else(|| AppError::not_found("素材不存在"))
+    })
+}
+
+#[tauri::command]
+pub fn media_set_meta(
+    db: State<'_, Db>,
+    id: String,
+    duration_ms: Option<i64>,
+    width: Option<i64>,
+    height: Option<i64>,
+    meta_failed: bool,
+) -> Result<(), AppError> {
+    with_conn(&db, |conn| {
+        let changed = conn.execute(
+            "UPDATE media SET duration_ms = ?2, width = ?3, height = ?4, meta_failed = ?5 \
+             WHERE id = ?1",
+            rusqlite::params![id, duration_ms, width, height, i64::from(meta_failed)],
+        )?;
+        if changed == 0 {
+            return Err(AppError::not_found("素材不存在"));
+        }
+        Ok(())
     })
 }
 

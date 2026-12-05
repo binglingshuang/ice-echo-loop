@@ -1,16 +1,22 @@
+import { useEffect } from "react";
 import { useRoute, type Route } from "./app/router";
 import { Sidebar } from "./components/Sidebar";
 import { TitleBar } from "./components/TitleBar";
 import { ToastHost } from "./components/ToastHost";
+import { ImportProgressDialog } from "./components/ImportProgressDialog";
+import { DevComponentsPage } from "./pages/DevComponentsPage";
 import { LibraryPage } from "./pages/LibraryPage";
 import { PlayerPage } from "./pages/PlayerPage";
 import { SettingsPage } from "./pages/SettingsPage";
+import { ensureImportEvents } from "./ui/importStore";
 import "./styles/app.css";
 
 function breadcrumbOf(route: Route): string[] {
   switch (route.page) {
     case "settings":
       return ["其他", "偏好设置"];
+    case "dev":
+      return ["开发", "组件预览"];
     case "player":
       return ["素材库", "播放"];
     case "library":
@@ -27,6 +33,11 @@ function breadcrumbOf(route: Route): string[] {
 
 function App() {
   const route = useRoute();
+  const showDevPage = route.page === "dev" && import.meta.env.DEV;
+
+  useEffect(() => {
+    void ensureImportEvents();
+  }, []);
 
   return (
     <div className="app">
@@ -44,10 +55,13 @@ function App() {
           {route.page === "library" && <LibraryPage view={route.view} />}
           {route.page === "player" && <PlayerPage id={route.id} />}
           {route.page === "settings" && <SettingsPage />}
+          {route.page === "dev" &&
+            (showDevPage ? <DevComponentsPage /> : <LibraryPage view="all" />)}
         </div>
       </div>
 
       <ToastHost />
+      <ImportProgressDialog />
     </div>
   );
 }

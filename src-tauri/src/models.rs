@@ -24,6 +24,8 @@ pub struct MediaRow {
     pub last_cue_index: Option<i64>,
     pub meta_failed: bool,
     pub missing: bool,
+    pub subtitle_id: Option<String>,
+    pub subtitle_line_count: Option<i64>,
 }
 
 #[derive(Debug, Serialize)]

@@ -16,6 +16,8 @@ export interface MediaRow {
   lastCueIndex: number | null;
   metaFailed: boolean;
   missing: boolean;
+  subtitleId: string | null;
+  subtitleLineCount: number | null;
 }
 
 export interface SubtitleRow {

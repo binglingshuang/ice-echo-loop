@@ -5,7 +5,8 @@ export type LibraryView = "all" | "recent" | "unmatched";
 export type Route =
   | { page: "library"; view: LibraryView }
   | { page: "settings" }
-  | { page: "player"; id: string };
+  | { page: "player"; id: string }
+  | { page: "dev" };
 
 function parseHash(hash: string): Route {
   const raw = hash.replace(/^#\/?/, "");
@@ -13,6 +14,10 @@ function parseHash(hash: string): Route {
 
   if (section === "settings") {
     return { page: "settings" };
+  }
+
+  if (section === "dev" && second === "components") {
+    return { page: "dev" };
   }
 
   if (section === "player" && second) {
@@ -33,6 +38,8 @@ export function routeToHash(route: Route): string {
   switch (route.page) {
     case "settings":
       return "#/settings";
+    case "dev":
+      return "#/dev/components";
     case "player":
       return `#/player/${encodeURIComponent(route.id)}`;
     case "library":
