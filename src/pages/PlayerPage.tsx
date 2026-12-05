@@ -7,15 +7,12 @@ import {
   type PointerEvent as ReactPointerEvent,
 } from "react";
 import {
-  ArrowLeftRight,
   Captions,
   ExternalLink,
   FileWarning,
   Maximize2,
   Pause,
   Play,
-  Repeat,
-  Repeat1,
   RotateCcw,
   SkipBack,
   SkipForward,
@@ -43,6 +40,7 @@ import {
 } from "../components/StageCaption";
 import { SubtitlePanel } from "../components/SubtitlePanel";
 import { SpeedControl } from "../components/SpeedControl";
+import { LoopControl } from "../components/LoopControl";
 import { useImportStore } from "../ui/importStore";
 import { resolveMediaSrc } from "../lib/mediaSrc";
 import { findCueIndexAt } from "../lib/subtitle";
@@ -51,7 +49,6 @@ import {
   LOOP_LABEL,
   clampSpeed,
   formatSpeed,
-  nextLoopMode,
   parseLoopMode,
   snapToCueBoundary,
   type LoopMode,
@@ -174,6 +171,7 @@ export function PlayerPage({ id }: PlayerPageProps) {
   const [loopMode, setLoopMode] = useState<LoopMode>(() =>
     parseLoopMode(getPref("playback.loop_mode")),
   );
+  const [loopMenuOpen, setLoopMenuOpen] = useState(false);
   const [abA, setAbA] = useState<number | null>(null);
   const [abB, setAbB] = useState<number | null>(null);
   const [sentenceGapMs] = useState(() =>
@@ -328,8 +326,9 @@ export function PlayerPage({ id }: PlayerPageProps) {
           break;
         case "l":
         case "L":
+          // 只打开选择弹层，不再轮流切换模式。
           event.preventDefault();
-          cycleLoopMode();
+          setLoopMenuOpen((value) => !value);
           break;
         case "a":
         case "A":
@@ -1197,10 +1196,7 @@ export function PlayerPage({ id }: PlayerPageProps) {
     }
   }
 
-  function cycleLoopMode() {
-    applyLoopMode(nextLoopMode(loopModeRef.current));
-  }
-
+  
   /** 设 A 点：自动吸附最近的句子边界；落在旧 B 之后时清掉旧 B。 */
   function setPointA() {
     const element = videoRef.current;
@@ -1891,23 +1887,16 @@ export function PlayerPage({ id }: PlayerPageProps) {
 
               <span className="console-spacer" />
 
-              <button
-                type="button"
-                className={`loop-btn${loopMode !== "none" ? " is-on" : ""}`}
-                title={`循环模式：${LOOP_LABEL[loopMode]}（L 切换）`}
-                aria-label={`循环模式：${LOOP_LABEL[loopMode]}`}
-                onClick={cycleLoopMode}
-              >
-                {loopMode === "sentence" ? (
-                  <Repeat1 size={15} />
-                ) : loopMode === "ab" ? (
-                  <ArrowLeftRight size={15} />
-                ) : (
-                  <Repeat size={15} />
-                )}
-                <span>{LOOP_LABEL[loopMode]}</span>
-                <kbd>L</kbd>
-              </button>
+              <LoopControl
+                mode={loopMode}
+                open={loopMenuOpen}
+                abReady={abA != null && abB != null && abB > abA}
+                onOpenChange={setLoopMenuOpen}
+                onSelect={(next) => {
+                  applyLoopMode(next);
+                  setLoopMenuOpen(false);
+                }}
+              />
 
               <div className="ab-group">
                 <button
