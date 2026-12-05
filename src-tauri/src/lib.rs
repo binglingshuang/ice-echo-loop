@@ -22,6 +22,7 @@ pub fn run() {
             commands::media_list,
             commands::media_get,
             commands::media_set_meta,
+            commands::media_counts,
             commands::subtitle_get_by_media,
             commands::pref_all,
             commands::pref_set,

@@ -226,6 +226,28 @@ button {
   color: var(--accent-text);
 }
 
+.nav-count {
+  min-width: 18px;
+  margin-left: auto;
+  padding: 0 5px;
+  border-radius: var(--radius-pill);
+  background: var(--control-bg);
+  color: var(--muted);
+  font-size: 10.5px;
+  line-height: 16px;
+  text-align: center;
+}
+
+.nav-count.hot {
+  background: var(--warn-bg);
+  color: var(--warn-text);
+}
+
+.nav-item.on .nav-count {
+  background: var(--accent-soft);
+  color: var(--accent-text);
+}
+
 .side-foot {
   margin-top: auto;
   padding: var(--space-3) 10px;

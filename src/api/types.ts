@@ -20,6 +20,13 @@ export interface MediaRow {
   subtitleLineCount: number | null;
 }
 
+export interface MediaCounts {
+  total: number;
+  recent: number;
+  unmatched: number;
+  bytes: number;
+}
+
 export interface SubtitleRow {
   id: string;
   mediaId: string;

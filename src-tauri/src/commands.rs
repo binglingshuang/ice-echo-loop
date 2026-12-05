@@ -3,7 +3,7 @@
 
 use crate::db::{self, Db};
 use crate::error::AppError;
-use crate::models::{AppPaths, MediaRow, SubtitleRow};
+use crate::models::{AppPaths, MediaCounts, MediaRow, SubtitleRow};
 use rusqlite::{Connection, OptionalExtension};
 use std::collections::HashMap;
 use tauri::State;
@@ -90,6 +90,30 @@ pub fn media_set_meta(
             return Err(AppError::not_found("素材不存在"));
         }
         Ok(())
+    })
+}
+
+#[tauri::command]
+pub fn media_counts(db: State<'_, Db>) -> Result<MediaCounts, AppError> {
+    with_conn(&db, |conn| {
+        let counts = conn.query_row(
+            "SELECT COUNT(*), \
+                    COUNT(CASE WHEN last_played_at IS NOT NULL THEN 1 END), \
+                    (SELECT COUNT(*) FROM media m2 \
+                     WHERE NOT EXISTS (SELECT 1 FROM subtitle s WHERE s.media_id = m2.id)), \
+                    COALESCE(SUM(size), 0) \
+             FROM media",
+            [],
+            |row| {
+                Ok(MediaCounts {
+                    total: row.get(0)?,
+                    recent: row.get(1)?,
+                    unmatched: row.get(2)?,
+                    bytes: row.get(3)?,
+                })
+            },
+        )?;
+        Ok(counts)
     })
 }
 

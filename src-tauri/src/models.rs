@@ -30,6 +30,16 @@ pub struct MediaRow {
 
 #[derive(Debug, Serialize)]
 #[serde(rename_all = "camelCase")]
+pub struct MediaCounts {
+    pub total: i64,
+    pub recent: i64,
+    pub unmatched: i64,
+    /// 素材副本总字节数。
+    pub bytes: i64,
+}
+
+#[derive(Debug, Serialize)]
+#[serde(rename_all = "camelCase")]
 pub struct SubtitleRow {
     pub id: String,
     pub media_id: String,
