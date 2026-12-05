@@ -73,7 +73,6 @@ const DEFAULT_PREFERENCES: &[(&str, &str)] = &[
     ("playback.speed", "1.0"),
     ("playback.loop_mode", "none"),
     ("playback.remember_position", "true"),
-    ("playback.click_action", "seek"),
     ("playback.sentence_gap_ms", "200"),
     ("subtitle.show", "true"),
     ("subtitle.encoding", "auto"),

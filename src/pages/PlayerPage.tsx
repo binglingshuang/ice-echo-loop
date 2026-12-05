@@ -40,7 +40,7 @@ import {
 import { SubtitlePanel } from "../components/SubtitlePanel";
 import { useImportStore } from "../ui/importStore";
 import { resolveMediaSrc } from "../lib/mediaSrc";
-import { findCueIndex } from "../lib/subtitle";
+import { findCueIndexAt } from "../lib/subtitle";
 import { Button } from "../ui/Button";
 import { toast } from "../ui/toast";
 
@@ -122,6 +122,8 @@ export function PlayerPage({ id }: PlayerPageProps) {
   const [cuesLoading, setCuesLoading] = useState(false);
   const [subtitleBusy, setSubtitleBusy] = useState(false);
   const [activeCue, setActiveCue] = useState(-1);
+  // 字幕整体偏移（D-29）：正数表示字幕延后出现，0.1s 步进，存偏好。
+  const [offsetMs, setOffsetMs] = useState(0);
   // 画面下方字幕（D-27）：整体开关与字号三档，存偏好跨素材沿用。
   const [captionOn, setCaptionOn] = useState(true);
   const [captionSize, setCaptionSize] = useState<CaptionSize>("medium");
@@ -139,8 +141,6 @@ export function PlayerPage({ id }: PlayerPageProps) {
   const [muted, setMuted] = useState(false);
   const [speed, setSpeed] = useState(1);
   const [loopAll, setLoopAll] = useState(false);
-  // 句子单击 / 双击行为，默认「单击跳转、双击连续播放」，可临时互换（D-36 接正式设置项）
-  const [clickAction, setClickAction] = useState<"seek" | "play">("seek");
   const lastVolumeRef = useRef(1);
   const videoRef = useRef<HTMLVideoElement>(null);
   const dragRef = useRef<{ startX: number; startWidth: number } | null>(null);
@@ -157,6 +157,8 @@ export function PlayerPage({ id }: PlayerPageProps) {
   const resumeAtRef = useRef<number | null>(null);
   const cuesRef = useRef<CueRow[]>([]);
   const activeCueRef = useRef(-1);
+  const offsetRef = useRef(0);
+  offsetRef.current = offsetMs;
   const bumpImport = useImportStore((state) => state.bump);
   rowRef.current = row;
 
@@ -226,9 +228,12 @@ export function PlayerPage({ id }: PlayerPageProps) {
         // 画面字幕：开关与字号都按偏好恢复（默认开、中号）。
         setCaptionOn(prefs["subtitle.show"] !== "false");
         setCaptionSize(parseCaptionSize(prefs["subtitle.font_size"]));
+        const savedOffset = Number(prefs["subtitle.offset_ms"]);
+        if (Number.isFinite(savedOffset)) {
+          setOffsetMs(Math.round(savedOffset / 100) * 100);
+        }
         // 关闭「记住播放位置」时既不恢复也不回写。
         rememberRef.current = prefs["playback.remember_position"] !== "false";
-        setClickAction(prefs["playback.click_action"] === "play" ? "play" : "seek");
       })
       .catch(() => {
         // 读取失败时保持默认宽度。
@@ -319,7 +324,9 @@ export function PlayerPage({ id }: PlayerPageProps) {
       if (rememberRef.current) {
         const ms = Math.round(element.currentTime * 1000);
         const cueIndex =
-          cuesRef.current.length > 0 ? findCueIndex(cuesRef.current, ms) : -1;
+          cuesRef.current.length > 0
+            ? findCueIndexAt(cuesRef.current, ms, offsetRef.current)
+            : -1;
         void mediaApi
           .setProgress(previous.id, ms, cueIndex >= 0 ? cueIndex : null)
           .catch(() => {});
@@ -427,7 +434,7 @@ export function PlayerPage({ id }: PlayerPageProps) {
       setCuesLoading(false);
       const element = videoRef.current;
       const index = element
-        ? findCueIndex(list, Math.round(element.currentTime * 1000))
+        ? findCueIndexAt(list, Math.round(element.currentTime * 1000), offsetRef.current)
         : -1;
       activeCueRef.current = index;
       setActiveCue(index);
@@ -436,6 +443,23 @@ export function PlayerPage({ id }: PlayerPageProps) {
       disposed = true;
     };
   }, [row?.id, isDemo]);
+
+  // 偏移改动后立即按新偏移重算当前句，右侧高亮与画面字幕同步换句。
+  useEffect(() => {
+    const element = videoRef.current;
+    if (!element || cuesRef.current.length === 0) {
+      return;
+    }
+    const index = findCueIndexAt(
+      cuesRef.current,
+      Math.round(element.currentTime * 1000),
+      offsetMs,
+    );
+    if (index !== activeCueRef.current) {
+      activeCueRef.current = index;
+      setActiveCue(index);
+    }
+  }, [offsetMs]);
 
   /** 重新读取字幕（导入 / 切编码后都走这一条）。 */
   async function loadSubtitle(mediaId: string) {
@@ -453,7 +477,7 @@ export function PlayerPage({ id }: PlayerPageProps) {
       setCues(list);
       const element = videoRef.current;
       const index = element
-        ? findCueIndex(list, Math.round(element.currentTime * 1000))
+        ? findCueIndexAt(list, Math.round(element.currentTime * 1000), offsetRef.current)
         : -1;
       activeCueRef.current = index;
       setActiveCue(index);
@@ -527,16 +551,17 @@ export function PlayerPage({ id }: PlayerPageProps) {
     }
   }
 
-  /** 点击句子或上下句跳转：定位到句子起点并继续播放。 */
+  /** 点击句子或上下句跳转：定位到该句（含整体偏移）的起点并继续播放。 */
   function seekToCue(cue: CueRow) {
     const element = videoRef.current;
     if (!element) {
       return;
     }
-    element.currentTime = cue.startMs / 1000;
-    setCurrentMs(cue.startMs);
+    const target = Math.max(0, cue.startMs + offsetRef.current);
+    element.currentTime = target / 1000;
+    setCurrentMs(target);
     setScrubMs(null);
-    lastWriteRef.current = cue.startMs;
+    lastWriteRef.current = target;
     activeCueRef.current = cue.index;
     setActiveCue(cue.index);
     if (element.paused) {
@@ -544,27 +569,25 @@ export function PlayerPage({ id }: PlayerPageProps) {
     }
   }
 
-  /**
-   * 从该句起连续播放：退出单句 / 整段循环后接着往下播。
-   * D-31 接入单句循环后，这里还要把循环模式清成不循环。
-   */
-  function playFromCue(cue: CueRow) {
-    seekToCue(cue);
-    if (loopAll) {
-      setLoopAll(false);
+  /** 字幕整体偏移：0.1s 步进、限制 ±10s，写入偏好；高亮、画面字幕与跳转都按它对齐。 */
+  function changeOffset(deltaMs: number) {
+    const next = Math.max(
+      -10000,
+      Math.min(10000, Math.round((offsetMs + deltaMs) / 100) * 100),
+    );
+    if (next === offsetMs) {
+      return;
     }
+    setOffsetMs(next);
+    void prefApi.set("subtitle.offset_ms", String(next)).catch(() => {});
   }
 
-  /** 临时互换单击 / 双击行为，选择写入偏好，验证期间切换页面也保持。 */
-  function toggleClickAction() {
-    const next = clickAction === "seek" ? "play" : "seek";
-    setClickAction(next);
-    void prefApi.set("playback.click_action", next).catch(() => {});
-    toast.info(
-      next === "seek"
-        ? "单击跳转 · 双击连续播放"
-        : "单击连续播放 · 双击跳转",
-    );
+  function resetOffset() {
+    if (offsetMs === 0) {
+      return;
+    }
+    setOffsetMs(0);
+    void prefApi.set("subtitle.offset_ms", "0").catch(() => {});
   }
 
   function jumpCue(delta: number) {
@@ -1076,7 +1099,7 @@ export function PlayerPage({ id }: PlayerPageProps) {
                   setCurrentMs(nowMs);
                   // 高亮只在句子真正切换时改状态，避免每帧重渲染字幕列表。
                   if (cuesRef.current.length > 0) {
-                    const next = findCueIndex(cuesRef.current, Math.round(nowMs));
+                    const next = findCueIndexAt(cuesRef.current, Math.round(nowMs), offsetRef.current);
                     if (next !== activeCueRef.current) {
                       activeCueRef.current = next;
                       setActiveCue(next);
@@ -1432,12 +1455,12 @@ export function PlayerPage({ id }: PlayerPageProps) {
           activeIndex={activeCue}
           loading={cuesLoading}
           busy={subtitleBusy}
-          clickAction={clickAction}
+          offsetMs={offsetMs}
+          onOffsetChange={changeOffset}
+          onOffsetReset={resetOffset}
           onLoadSubtitle={() => void pickSubtitle()}
           onEncodingChange={(value) => void changeEncoding(value)}
           onSeekCue={seekToCue}
-          onPlayFromCue={playFromCue}
-          onToggleClickAction={toggleClickAction}
         />
       </div>
     </div>

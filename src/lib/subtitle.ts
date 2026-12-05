@@ -20,6 +20,18 @@ export function findCueIndex(cues: CueRow[], ms: number): number {
   return result;
 }
 
+/**
+ * 带字幕偏移的当前句：正偏移表示字幕整体延后出现，
+ * 因此用「播放时间 - 偏移」去和句子的原时间轴比较。
+ */
+export function findCueIndexAt(
+  cues: CueRow[],
+  ms: number,
+  offsetMs = 0,
+): number {
+  return findCueIndex(cues, ms - offsetMs);
+}
+
 function pad(value: number): string {
   return String(value).padStart(2, "0");
 }
@@ -33,4 +45,13 @@ export function formatCueTime(ms: number): string {
   const dot = tenths % 10;
   const base = `${pad(minutes)}:${pad(seconds)}.${dot}`;
   return hours > 0 ? `${hours}:${base}` : base;
+}
+
+/** 偏移量显示：`+0.5s` / `-1.0s` / `0.0s`（0.1s 步进）。 */
+export function formatOffset(ms: number): string {
+  const value = Math.round(ms / 100) / 10;
+  if (Object.is(value, -0) || value === 0) {
+    return "0.0s";
+  }
+  return `${value > 0 ? "+" : "-"}${Math.abs(value).toFixed(1)}s`;
 }

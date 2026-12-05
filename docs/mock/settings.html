@@ -306,19 +306,6 @@
 
             <div class="row">
               <div class="row-info">
-                <div class="row-name">点击字幕句子的行为</div>
-                <div class="row-desc">单击与双击句子的动作可互换；另一种动作由另一种点击方式触发。</div>
-              </div>
-              <div class="row-control">
-                <div class="seg" id="clickSeg">
-                  <button class="on" data-val="jump">单击跳转 · 双击连续播放</button>
-                  <button data-val="continuous">单击连续播放 · 双击跳转</button>
-                </div>
-              </div>
-            </div>
-
-            <div class="row">
-              <div class="row-info">
                 <div class="row-name">单句循环句间间隔</div>
                 <div class="row-desc">两句之间停留的留白时间，便于跟读模仿；范围 0 – 500ms。</div>
               </div>
@@ -558,7 +545,6 @@ function bindSeg(sel, cb){
   };
 }
 bindSeg('#speedSeg', v => toast('默认语速已设为 ' + v));
-bindSeg('#clickSeg', v => toast(v === 'jump' ? '单击跳转 · 双击连续播放' : '单击连续播放 · 双击跳转'));
 bindSeg('#themeSeg', v => toast('主题：' + {auto:'跟随系统',dark:'深色',light:'浅色'}[v]));
 bindSeg('#sizeSeg', v => toast('字幕字号：' + {sm:'小',md:'中',lg:'大'}[v]));
 bindSeg('#langSeg', v => toast(v === 'zh' ? '界面语言：简体中文' : 'Interface language: English'));

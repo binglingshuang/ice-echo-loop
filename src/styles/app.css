@@ -928,29 +928,10 @@ h1 {
 }
 
 .panel-foot {
-  display: flex;
-  gap: var(--space-2);
-  align-items: center;
-  justify-content: space-between;
   padding: 8px 14px;
   border-top: 1px solid var(--line-soft);
   color: var(--muted);
   font-size: var(--font-xs);
-}
-
-/* 临时互换单击 / 双击行为（正式设置项在 D-36） */
-.panel-foot-switch {
-  flex: 0 0 auto;
-  padding: 1px 6px;
-  border: 1px solid var(--line);
-  border-radius: var(--radius-pill);
-  color: var(--text-2);
-  font-size: var(--font-xs);
-}
-
-.panel-foot-switch:hover {
-  border-color: var(--accent);
-  color: var(--accent-text);
 }
 
 .panel-tools {
@@ -959,6 +940,59 @@ h1 {
   align-items: center;
   padding: 8px 10px;
   border-bottom: 1px solid var(--line-soft);
+}
+
+/* 字幕整体偏移（D-29）：− 0.1s / 数值（点击重置） / + 0.1s */
+.panel-offset {
+  display: flex;
+  gap: 4px;
+  align-items: center;
+  padding: 5px 10px 7px;
+  border-bottom: 1px solid var(--line-soft);
+}
+
+.panel-offset-label {
+  margin-right: 2px;
+  color: var(--muted);
+  font-size: var(--font-xs);
+}
+
+.panel-offset-step,
+.panel-offset-value {
+  display: grid;
+  height: 22px;
+  border: 1px solid var(--line);
+  border-radius: var(--radius-sm);
+  color: var(--text-2);
+  font-size: var(--font-xs);
+  font-variant-numeric: tabular-nums;
+  place-items: center;
+}
+
+.panel-offset-step {
+  width: 22px;
+}
+
+.panel-offset-value {
+  min-width: 52px;
+  padding: 0 6px;
+}
+
+.panel-offset-step:hover:not(:disabled),
+.panel-offset-value:hover:not(:disabled) {
+  border-color: var(--accent);
+  color: var(--accent-text);
+}
+
+.panel-offset-value.is-set {
+  border-color: var(--accent);
+  color: var(--accent-text);
+}
+
+.panel-offset-step:disabled,
+.panel-offset-value:disabled {
+  opacity: 0.4;
+  cursor: not-allowed;
 }
 
 .panel-tools .ui-select {

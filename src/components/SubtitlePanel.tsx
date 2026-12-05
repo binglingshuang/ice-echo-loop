@@ -2,7 +2,7 @@ import { useEffect, useRef, useState } from "react";
 import { useVirtualizer } from "@tanstack/react-virtual";
 import { ArrowDownToLine, Captions, FilePlus2 } from "lucide-react";
 import type { CueRow, SubtitleRow } from "../api/types";
-import { formatCueTime } from "../lib/subtitle";
+import { formatCueTime, formatOffset } from "../lib/subtitle";
 import { Button } from "../ui/Button";
 import { Select } from "../ui/Select";
 
@@ -12,15 +12,14 @@ interface SubtitlePanelProps {
   activeIndex: number;
   loading: boolean;
   busy: boolean;
-  /** 临时开关：`seek` 为默认（单击跳转 / 双击连续），`play` 为互换。 */
-  clickAction: "seek" | "play";
+  /** 字幕整体偏移，单位毫秒。 */
+  offsetMs: number;
+  onOffsetChange: (deltaMs: number) => void;
+  onOffsetReset: () => void;
   onLoadSubtitle: () => void;
   onEncodingChange: (value: string) => void;
-  /** 跳到该句起点并保持当前循环模式。 */
+  /** 点击句子跳到该句起点并继续播放。 */
   onSeekCue: (cue: CueRow) => void;
-  /** 从该句起连续播放（退出单句 / 整段循环）。 */
-  onPlayFromCue: (cue: CueRow) => void;
-  onToggleClickAction: () => void;
 }
 
 const ENCODING_OPTIONS = [
@@ -40,51 +39,21 @@ export function SubtitlePanel({
   activeIndex,
   loading,
   busy,
-  clickAction,
+  offsetMs,
+  onOffsetChange,
+  onOffsetReset,
   onLoadSubtitle,
   onEncodingChange,
   onSeekCue,
-  onPlayFromCue,
-  onToggleClickAction,
 }: SubtitlePanelProps) {
   const scrollRef = useRef<HTMLDivElement>(null);
   const [followPaused, setFollowPaused] = useState(false);
   const followPausedRef = useRef(false);
   const activeIndexRef = useRef(activeIndex);
   const resumeTimerRef = useRef<number | null>(null);
-  const clickTimerRef = useRef<number | null>(null);
   const lastProgrammaticRef = useRef(0);
   activeIndexRef.current = activeIndex;
   followPausedRef.current = followPaused;
-
-  /** 互换模式下单击要等一拍：先确认不是双击，避免连续播放先跑一遍再被跳转覆盖。 */
-  function clearClickTimer() {
-    if (clickTimerRef.current != null) {
-      window.clearTimeout(clickTimerRef.current);
-      clickTimerRef.current = null;
-    }
-  }
-
-  function handleCueClick(cue: CueRow) {
-    if (clickAction === "seek") {
-      onSeekCue(cue);
-      return;
-    }
-    clearClickTimer();
-    clickTimerRef.current = window.setTimeout(() => {
-      clickTimerRef.current = null;
-      onPlayFromCue(cue);
-    }, 200);
-  }
-
-  function handleCueDoubleClick(cue: CueRow) {
-    clearClickTimer();
-    if (clickAction === "seek") {
-      onPlayFromCue(cue);
-    } else {
-      onSeekCue(cue);
-    }
-  }
 
   const virtualizer = useVirtualizer({
     count: cues.length,
@@ -150,8 +119,6 @@ export function SubtitlePanel({
 
   useEffect(() => clearResumeTimer, []);
 
-  useEffect(() => clearClickTimer, []);
-
   function handleScroll() {
     if (cues.length === 0) {
       return;
@@ -174,7 +141,8 @@ export function SubtitlePanel({
       </div>
 
       {subtitle && (
-        <div className="panel-tools">
+        <>
+          <div className="panel-tools">
           <Select
             value={encodingValue}
             options={ENCODING_OPTIONS}
@@ -192,6 +160,38 @@ export function SubtitlePanel({
             替换字幕
           </Button>
         </div>
+
+        <div className="panel-offset" role="group" aria-label="字幕整体偏移">
+          <span className="panel-offset-label">偏移</span>
+          <button
+            type="button"
+            className="panel-offset-step"
+            title="字幕提前 0.1s"
+            disabled={busy || offsetMs <= -10000}
+            onClick={() => onOffsetChange(-100)}
+          >
+            −
+          </button>
+          <button
+            type="button"
+            className={`panel-offset-value${offsetMs !== 0 ? " is-set" : ""}`}
+            title="点击重置为 0"
+            disabled={busy}
+            onClick={onOffsetReset}
+          >
+            {formatOffset(offsetMs)}
+          </button>
+          <button
+            type="button"
+            className="panel-offset-step"
+            title="字幕延后 0.1s"
+            disabled={busy || offsetMs >= 10000}
+            onClick={() => onOffsetChange(100)}
+          >
+            ＋
+          </button>
+        </div>
+        </>
       )}
 
       {hasBrokenChars && subtitle && (
@@ -238,16 +238,11 @@ export function SubtitlePanel({
                     style={{ transform: `translateY(${virtualRow.start}px)` }}
                     role="button"
                     tabIndex={0}
-                    onClick={() => handleCueClick(cue)}
-                    onDoubleClick={() => handleCueDoubleClick(cue)}
+                    onClick={() => onSeekCue(cue)}
                     onKeyDown={(event) => {
                       if (event.key === "Enter" || event.key === " ") {
                         event.preventDefault();
-                        if (clickAction === "seek") {
-                          onSeekCue(cue);
-                        } else {
-                          onPlayFromCue(cue);
-                        }
+                        onSeekCue(cue);
                       }
                     }}
                   >
@@ -282,23 +277,7 @@ export function SubtitlePanel({
         </div>
       )}
 
-      {subtitle && (
-        <div className="panel-foot">
-          <span>
-            {clickAction === "seek"
-              ? "单击跳转 · 双击连续播放"
-              : "单击连续播放 · 双击跳转"}
-          </span>
-          <button
-            type="button"
-            className="panel-foot-switch"
-            title="临时开关，正式设置项在 D-36 接入"
-            onClick={onToggleClickAction}
-          >
-            互换
-          </button>
-        </div>
-      )}
+      {subtitle && <div className="panel-foot">点击句子跳转到该句起点</div>}
     </aside>
   );
 }
