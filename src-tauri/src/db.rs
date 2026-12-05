@@ -135,6 +135,11 @@ fn seed_default_preferences(conn: &Connection) -> rusqlite::Result<()> {
     tx.commit()
 }
 
+/// 判断某个 key 是否是已登记的偏好项（命令层用它拒绝未知写入）。
+pub fn is_known_preference(key: &str) -> bool {
+    DEFAULT_PREFERENCES.iter().any(|(k, _)| *k == key)
+}
+
 #[allow(dead_code)] // 命令层（D-03）接入后使用
 pub fn now_ms() -> i64 {
     SystemTime::now()
