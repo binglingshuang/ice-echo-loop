@@ -1,5 +1,6 @@
 import {
   useEffect,
+  useMemo,
   useRef,
   useState,
   type CSSProperties,
@@ -7,17 +8,32 @@ import {
 } from "react";
 import {
   Captions,
+  ExternalLink,
   FileWarning,
   Maximize2,
   Pause,
   Play,
+  RotateCcw,
   Volume1,
   Volume2,
   VolumeX,
+  X,
 } from "lucide-react";
-import { mediaApi, prefApi, type MediaRow } from "../api";
+import { open } from "@tauri-apps/plugin-dialog";
+import {
+  mediaApi,
+  prefApi,
+  subtitleApi,
+  type CueRow,
+  type MediaRow,
+  type PlayStatus,
+  type SubtitleRow,
+} from "../api";
 import { navigate } from "../app/router";
+import { SubtitlePanel } from "../components/SubtitlePanel";
+import { useImportStore } from "../ui/importStore";
 import { resolveMediaSrc } from "../lib/mediaSrc";
+import { findCueIndex } from "../lib/subtitle";
 import { Button } from "../ui/Button";
 import { toast } from "../ui/toast";
 
@@ -52,6 +68,28 @@ function formatTime(ms: number): string {
     : `${pad(minutes)}:${pad(rest)}`;
 }
 
+/**
+ * 按素材标题生成稳定的波形高度：同一素材每次进页面形状一致，
+ * 纯前端绘制，不读取音频数据（D-21 只要求有视觉块，不做真实波形分析）。
+ */
+function buildWaveform(seed: string, count: number): number[] {
+  let hash = 2166136261;
+  for (let index = 0; index < seed.length; index += 1) {
+    hash ^= seed.charCodeAt(index);
+    hash = Math.imul(hash, 16777619);
+  }
+
+  const bars: number[] = [];
+  for (let index = 0; index < count; index += 1) {
+    hash = Math.imul(hash ^ (index + 1), 16777619);
+    const noise = ((hash >>> 0) % 1000) / 1000;
+    // 中间高、两端矮的包络，看起来更像一段完整音频。
+    const envelope = Math.sin((Math.PI * (index + 0.5)) / count);
+    bars.push(Math.round(6 + noise * 26 * (0.35 + 0.65 * envelope)));
+  }
+  return bars;
+}
+
 export function PlayerPage({ id }: PlayerPageProps) {
   const isDemo = id === "demo";
   const [copyState, setCopyState] = useState<CopyState>(
@@ -63,6 +101,22 @@ export function PlayerPage({ id }: PlayerPageProps) {
   const [currentMs, setCurrentMs] = useState(0);
   const [durationMs, setDurationMs] = useState(0);
   const [failed, setFailed] = useState(false);
+  // 格式兼容性：`maybe` 先给黄色提示，真实解码失败后落成 `no` 并暂停尝试。
+  const [playStatus, setPlayStatus] = useState<PlayStatus | null>(null);
+  const [unsupported, setUnsupported] = useState(false);
+  const [attemptAnyway, setAttemptAnyway] = useState(false);
+  const [hintClosed, setHintClosed] = useState(false);
+  // 播放中副本被外部删除 / 磁盘掉线：暂停并提示，可重试恢复。
+  const [lost, setLost] = useState(false);
+  const [lostNotice, setLostNotice] = useState<string | null>(null);
+  // 字幕时间轴（D-22 ~ D-26）
+  const [subtitle, setSubtitle] = useState<SubtitleRow | null>(null);
+  const [cues, setCues] = useState<CueRow[]>([]);
+  const [cuesLoading, setCuesLoading] = useState(false);
+  const [subtitleBusy, setSubtitleBusy] = useState(false);
+  const [activeCue, setActiveCue] = useState(-1);
+  // 重试时重建媒体元素，避开上一次的 error 状态。
+  const [reloadKey, setReloadKey] = useState(0);
   const [panelWidth, setPanelWidth] = useState(PANEL_DEFAULT);
   const [resizing, setResizing] = useState(false);
   // 进度：拖动只更新预览，松手才 seek
@@ -85,7 +139,19 @@ export function PlayerPage({ id }: PlayerPageProps) {
   const rememberRef = useRef(true);
   const lastWriteRef = useRef(0);
   const restoredRef = useRef(false);
+  // 副本丢失时的位置与重试后的续播位置。
+  const lostRef = useRef(false);
+  const lostPositionRef = useRef(0);
+  const resumeAtRef = useRef<number | null>(null);
+  const cuesRef = useRef<CueRow[]>([]);
+  const activeCueRef = useRef(-1);
+  const bumpImport = useImportStore((state) => state.bump);
   rowRef.current = row;
+
+  const waveBars = useMemo(
+    () => buildWaveform(row?.title ?? row?.fileName ?? "", 56),
+    [row?.id, row?.title, row?.fileName],
+  );
 
   // 音量与静音同步到媒体元素。
   useEffect(() => {
@@ -95,7 +161,7 @@ export function PlayerPage({ id }: PlayerPageProps) {
     }
     element.volume = volume;
     element.muted = muted;
-  }, [volume, muted]);
+  }, [volume, muted, reloadKey]);
 
   // 变速保持音高（`preservesPitch`），语速按偏好跨素材沿用。
   useEffect(() => {
@@ -105,14 +171,14 @@ export function PlayerPage({ id }: PlayerPageProps) {
     }
     element.playbackRate = speed;
     element.preservesPitch = true;
-  }, [speed]);
+  }, [speed, reloadKey]);
 
   useEffect(() => {
     const element = videoRef.current;
     if (element) {
       element.loop = loopAll;
     }
-  }, [loopAll]);
+  }, [loopAll, reloadKey]);
 
   useEffect(() => {
     let disposed = false;
@@ -195,9 +261,12 @@ export function PlayerPage({ id }: PlayerPageProps) {
           seekBy(3000);
           break;
         case "ArrowUp":
+          event.preventDefault();
+          jumpCue(-1);
+          break;
         case "ArrowDown":
           event.preventDefault();
-          toast.info("还没有字幕句，上下句跳转在 D-22 之后可用");
+          jumpCue(1);
           break;
         case "[":
           event.preventDefault();
@@ -232,8 +301,11 @@ export function PlayerPage({ id }: PlayerPageProps) {
     const element = videoRef.current;
     if (previous && previous.id !== id && element && element.currentTime > 0) {
       if (rememberRef.current) {
+        const ms = Math.round(element.currentTime * 1000);
+        const cueIndex =
+          cuesRef.current.length > 0 ? findCueIndex(cuesRef.current, ms) : -1;
         void mediaApi
-          .setProgress(previous.id, Math.round(element.currentTime * 1000), null)
+          .setProgress(previous.id, ms, cueIndex >= 0 ? cueIndex : null)
           .catch(() => {});
       }
     }
@@ -244,6 +316,21 @@ export function PlayerPage({ id }: PlayerPageProps) {
     setFailed(false);
     setSrc(null);
     setRow(null);
+    setPlayStatus(null);
+    setUnsupported(false);
+    setAttemptAnyway(false);
+    setHintClosed(false);
+    setLost(false);
+    setLostNotice(null);
+    setSubtitle(null);
+    setCues([]);
+    setCuesLoading(false);
+    cuesRef.current = [];
+    activeCueRef.current = -1;
+    setActiveCue(-1);
+    lostRef.current = false;
+    lostPositionRef.current = 0;
+    resumeAtRef.current = null;
     setPlaying(false);
     setCurrentMs(0);
     setScrubMs(null);
@@ -271,6 +358,12 @@ export function PlayerPage({ id }: PlayerPageProps) {
       }
       setRow(media);
       setDurationMs(media.durationMs ?? 0);
+      setPlayStatus(media.playStatus);
+      // 已确认过「当前系统无法播放」的素材，先停在提示上，避免每次进页面白等失败。
+      if (media.playStatus === "no") {
+        setCopyState("ready");
+        return;
+      }
       // 播放地址只由 mediaSrc 一处解析，列表元信息探测用的是同一个函数。
       const resolved = await resolveMediaSrc(media.path).catch(() => null);
       if (disposed) {
@@ -290,9 +383,175 @@ export function PlayerPage({ id }: PlayerPageProps) {
     };
   }, [id, isDemo]);
 
+  // 字幕：素材就绪后读取绑定与全部句子，供虚拟列表与当前句高亮使用。
+  useEffect(() => {
+    if (isDemo || !row) {
+      return;
+    }
+    let disposed = false;
+    void (async () => {
+      setCuesLoading(true);
+      const info = await subtitleApi.getByMedia(row.id).catch(() => null);
+      if (disposed) {
+        return;
+      }
+      setSubtitle(info);
+      if (!info) {
+        cuesRef.current = [];
+        setCues([]);
+        setCuesLoading(false);
+        return;
+      }
+      const list = await subtitleApi.cues(row.id).catch(() => []);
+      if (disposed) {
+        return;
+      }
+      cuesRef.current = list;
+      setCues(list);
+      setCuesLoading(false);
+      const element = videoRef.current;
+      const index = element
+        ? findCueIndex(list, Math.round(element.currentTime * 1000))
+        : -1;
+      activeCueRef.current = index;
+      setActiveCue(index);
+    })();
+    return () => {
+      disposed = true;
+    };
+  }, [row?.id, isDemo]);
+
+  /** 重新读取字幕（导入 / 切编码后都走这一条）。 */
+  async function loadSubtitle(mediaId: string) {
+    setCuesLoading(true);
+    try {
+      const info = await subtitleApi.getByMedia(mediaId).catch(() => null);
+      setSubtitle(info);
+      if (!info) {
+        cuesRef.current = [];
+        setCues([]);
+        return;
+      }
+      const list = await subtitleApi.cues(mediaId).catch(() => []);
+      cuesRef.current = list;
+      setCues(list);
+      const element = videoRef.current;
+      const index = element
+        ? findCueIndex(list, Math.round(element.currentTime * 1000))
+        : -1;
+      activeCueRef.current = index;
+      setActiveCue(index);
+    } finally {
+      setCuesLoading(false);
+    }
+  }
+
+  /** 选择一个本地字幕文件绑定到当前素材；已有字幕时等于替换。 */
+  async function pickSubtitle() {
+    const media = rowRef.current;
+    if (!media || subtitleBusy) {
+      return;
+    }
+    let picked: string | null = null;
+    try {
+      const chosen = await open({
+        multiple: false,
+        directory: false,
+        title: "选择字幕文件",
+        filters: [
+          { name: "字幕文件", extensions: ["srt", "vtt", "txt"] },
+          { name: "所有文件", extensions: ["*"] },
+        ],
+      });
+      picked = typeof chosen === "string" ? chosen : null;
+    } catch {
+      return;
+    }
+    if (!picked) {
+      return;
+    }
+    setSubtitleBusy(true);
+    try {
+      const result = await subtitleApi.importFile(media.id, picked);
+      await loadSubtitle(media.id);
+      bumpImport();
+      toast.success(`已加载字幕，共 ${result.count} 句`);
+      if (result.suspect) {
+        toast.info("字幕里可能有异常字符，可在上方切换编码");
+      }
+    } catch {
+      // 错误提示已由 api 层统一弹出。
+    } finally {
+      setSubtitleBusy(false);
+    }
+  }
+
+  /** 切换编码后重新解析：`auto` 回到自动识别。 */
+  async function changeEncoding(value: string) {
+    const media = rowRef.current;
+    if (!media || subtitleBusy) {
+      return;
+    }
+    setSubtitleBusy(true);
+    try {
+      const result = await subtitleApi.setEncoding(
+        media.id,
+        value === "auto" ? null : value,
+      );
+      await loadSubtitle(media.id);
+      const label = value === "auto" ? "自动识别" : value.toUpperCase();
+      toast.success(`已按${label}重新解析，共 ${result.count} 句`);
+      if (result.suspect) {
+        toast.error("仍有异常字符，换一个编码试试");
+      }
+    } catch {
+      // 错误提示已由 api 层统一弹出。
+    } finally {
+      setSubtitleBusy(false);
+    }
+  }
+
+  /** 点击句子或上下句跳转：定位到句子起点并继续播放。 */
+  function seekToCue(cue: CueRow) {
+    const element = videoRef.current;
+    if (!element) {
+      return;
+    }
+    element.currentTime = cue.startMs / 1000;
+    setCurrentMs(cue.startMs);
+    setScrubMs(null);
+    lastWriteRef.current = cue.startMs;
+    activeCueRef.current = cue.index;
+    setActiveCue(cue.index);
+    if (element.paused) {
+      void element.play().catch(() => setFailed(true));
+    }
+  }
+
+  function jumpCue(delta: number) {
+    const list = cuesRef.current;
+    if (list.length === 0) {
+      toast.info("这个素材还没有字幕句");
+      return;
+    }
+    const current = activeCueRef.current >= 0 ? activeCueRef.current : 0;
+    const target = Math.min(list.length - 1, Math.max(0, current + delta));
+    seekToCue(list[target]);
+  }
+
   function togglePlay() {
     const element = videoRef.current;
     if (!element) {
+      return;
+    }
+    // 停在「无法播放」提示上时，控制条的播放键等同于「仍然尝试播放」。
+    if (playStatus === "no" && !attemptAnyway) {
+      void retryPlayback();
+      return;
+    }
+    // 副本丢失时播放键等同于「重试」。
+    if (lost) {
+      void retryLost();
       return;
     }
     if (element.paused) {
@@ -301,6 +560,155 @@ export function PlayerPage({ id }: PlayerPageProps) {
       element.pause();
     }
   }
+
+  /** 交给系统默认播放器打开副本，用于 WebView 解码不了的格式。 */
+  async function openExternal() {
+    const media = rowRef.current;
+    videoRef.current?.pause();
+    if (!media) {
+      return;
+    }
+    try {
+      await mediaApi.openExternal(media.id);
+      toast.info("已交给系统播放器打开");
+    } catch {
+      // 错误提示已由 api 层统一弹出。
+    }
+  }
+
+  /** 对标记为 `no` 的素材再试一次：清掉失败态并重新加载数据源。 */
+  async function retryPlayback() {
+    const media = rowRef.current;
+    if (!media) {
+      return;
+    }
+    setAttemptAnyway(true);
+    setFailed(false);
+    setUnsupported(false);
+    if (src) {
+      requestAnimationFrame(() => videoRef.current?.load());
+      return;
+    }
+    const resolved = await resolveMediaSrc(media.path).catch(() => null);
+    if (resolved) {
+      setSrc(resolved);
+    } else {
+      setFailed(true);
+    }
+  }
+
+  /** 播放失败时区分「格式不支持」与一般错误，前者落库避免重复尝试。 */
+  function handleMediaError(element: HTMLVideoElement) {
+    const code = element.error?.code ?? 0;
+    // 3 = MEDIA_ERR_DECODE，4 = MEDIA_ERR_SRC_NOT_SUPPORTED
+    if (code === 3 || code === 4) {
+      setFailed(true);
+      setUnsupported(true);
+      const media = rowRef.current;
+      if (media && playStatus !== "no") {
+        setPlayStatus("no");
+        void mediaApi.setPlayStatus(media.id, "no").catch(() => {});
+      }
+      return;
+    }
+
+    // 其余错误（网络中断、文件被删、磁盘掉线）先看副本是否还在。
+    const media = rowRef.current;
+    if (!media) {
+      setFailed(true);
+      return;
+    }
+    void mediaApi
+      .check(media.id)
+      .then((intact) => {
+        if (intact) {
+          setFailed(true);
+        } else {
+          markLost();
+        }
+      })
+      .catch(() => setFailed(true));
+  }
+
+  /** 副本在播放中丢失：立刻暂停、记住位置并把当前素材转成缺失态。 */
+  function markLost() {
+    if (lostRef.current) {
+      return;
+    }
+    lostRef.current = true;
+    const element = videoRef.current;
+    const media = rowRef.current;
+    const position = element ? Math.round(element.currentTime * 1000) : 0;
+    lostPositionRef.current = position > 0 ? position : 0;
+    element?.pause();
+    setPlaying(false);
+    setBuffering(false);
+    setFailed(false);
+    setUnsupported(false);
+    setLost(true);
+    setLostNotice(null);
+    // 顺手把进度写回，重试或回库后还能接着听。
+    if (media && rememberRef.current && position > 0) {
+      void mediaApi.setProgress(media.id, position, null).catch(() => {});
+    }
+    toast.error("文件已不可用，播放已暂停");
+  }
+
+  /** 重试：副本放回原位置后重建媒体元素，从丢失位置继续播放。 */
+  async function retryLost() {
+    const media = rowRef.current;
+    if (!media) {
+      return;
+    }
+    try {
+      const intact = await mediaApi.check(media.id);
+      if (!intact) {
+        setLostNotice("副本仍不可用，请在素材库用「重新导入」恢复");
+        toast.error("副本仍不可用，请在素材库用「重新导入」恢复");
+        return;
+      }
+    } catch {
+      return;
+    }
+
+    const resume = lostPositionRef.current;
+    lostRef.current = false;
+    lostPositionRef.current = 0;
+    resumeAtRef.current = resume > 1000 ? resume : null;
+    setLost(false);
+    setLostNotice(null);
+    setFailed(false);
+    setUnsupported(false);
+    setReloadKey((value) => value + 1);
+  }
+
+  // 播放页每 2 秒查一次副本：外部删除、清理工具回收、磁盘掉线都能在 3 秒内发现。
+  useEffect(() => {
+    if (isDemo || copyState !== "ready" || !row) {
+      return;
+    }
+    let disposed = false;
+    const timer = window.setInterval(() => {
+      if (disposed || lostRef.current) {
+        return;
+      }
+      void mediaApi
+        .check(row.id)
+        .then((intact) => {
+          if (!disposed && !intact) {
+            markLost();
+          }
+        })
+        .catch(() => {
+          // 单次校验失败不当作丢失，等下一轮。
+        });
+    }, 2000);
+
+    return () => {
+      disposed = true;
+      window.clearInterval(timer);
+    };
+  }, [id, isDemo, copyState, row?.id]);
 
   function ratioAt(event: ReactPointerEvent<HTMLDivElement>): number {
     const rect = event.currentTarget.getBoundingClientRect();
@@ -417,6 +825,7 @@ export function PlayerPage({ id }: PlayerPageProps) {
       return;
     }
     const ms = Math.round(element.currentTime * 1000);
+    const cueIndex = activeCueRef.current >= 0 ? activeCueRef.current : null;
     if (!Number.isFinite(ms) || ms < 0) {
       return;
     }
@@ -424,8 +833,7 @@ export function PlayerPage({ id }: PlayerPageProps) {
       return;
     }
     lastWriteRef.current = ms;
-    // 字幕尚未接入，句序号先传 null；D-22 之后改为当前句下标。
-    void mediaApi.setProgress(media.id, ms, null).catch(() => {});
+    void mediaApi.setProgress(media.id, ms, cueIndex).catch(() => {});
   }
 
   // 离开播放页（返回列表、切素材、关闭页面）时补一次写入。
@@ -438,7 +846,8 @@ export function PlayerPage({ id }: PlayerPageProps) {
       }
       const ms = Math.round(element.currentTime * 1000);
       if (ms > 0) {
-        void mediaApi.setProgress(media.id, ms, null).catch(() => {});
+        const cueIndex = activeCueRef.current >= 0 ? activeCueRef.current : null;
+        void mediaApi.setProgress(media.id, ms, cueIndex).catch(() => {});
       }
     };
   }, []);
@@ -529,6 +938,11 @@ export function PlayerPage({ id }: PlayerPageProps) {
 
   const media = row;
 
+  // 上次已确认不支持时先停在提示上；用户仍可点「仍然尝试播放」。
+  const probeBlocked = playStatus === "no" && !attemptAnyway;
+  const showFormatHint =
+    playStatus === "maybe" && !unsupported && !probeBlocked && !hintClosed;
+
   const totalMs = durationMs > 0 ? durationMs : 0;
   const shownMs = scrubMs ?? currentMs;
   const shownPct =
@@ -556,13 +970,27 @@ export function PlayerPage({ id }: PlayerPageProps) {
               className={`stage${media.type === "audio" ? " is-audio" : ""}`}
             >
               {media.type === "audio" && (
-                <div className="audio-visual">
-                  <span className="audio-visual-note">♪</span>
+                <div
+                  className={`audio-visual${playing ? " is-playing" : ""}`}
+                >
+                  <div className="audio-wave" aria-hidden="true">
+                    {waveBars.map((height, index) => (
+                      <span
+                        key={index}
+                        style={{
+                          height: `${height}px`,
+                          animationDelay: `${(index % 9) * 80}ms`,
+                        }}
+                      />
+                    ))}
+                  </div>
                   <strong>{media.title}</strong>
+                  <span className="audio-meta">{media.fileName}</span>
                 </div>
               )}
 
               <video
+                key={reloadKey}
                 ref={videoRef}
                 className={`media-el${
                   media.type === "audio" ? " media-el--audio" : ""
@@ -577,7 +1005,16 @@ export function PlayerPage({ id }: PlayerPageProps) {
                 }}
                 onTimeUpdate={(event) => {
                   const element = event.currentTarget;
-                  setCurrentMs(element.currentTime * 1000);
+                  const nowMs = element.currentTime * 1000;
+                  setCurrentMs(nowMs);
+                  // 高亮只在句子真正切换时改状态，避免每帧重渲染字幕列表。
+                  if (cuesRef.current.length > 0) {
+                    const next = findCueIndex(cuesRef.current, Math.round(nowMs));
+                    if (next !== activeCueRef.current) {
+                      activeCueRef.current = next;
+                      setActiveCue(next);
+                    }
+                  }
                   if (element.paused) {
                     return;
                   }
@@ -586,7 +1023,11 @@ export function PlayerPage({ id }: PlayerPageProps) {
                     lastWriteRef.current = ms;
                     const media = rowRef.current;
                     if (media && rememberRef.current) {
-                      void mediaApi.setProgress(media.id, ms, null).catch(() => {});
+                      const cueIndex =
+                        activeCueRef.current >= 0 ? activeCueRef.current : null;
+                      void mediaApi
+                        .setProgress(media.id, ms, cueIndex)
+                        .catch(() => {});
                     }
                   }
                 }}
@@ -595,6 +1036,17 @@ export function PlayerPage({ id }: PlayerPageProps) {
                   const seconds = element.duration;
                   if (Number.isFinite(seconds) && seconds > 0) {
                     setDurationMs(Math.round(seconds * 1000));
+                  }
+                  // 副本恢复后从丢失位置续播，不再走「按上次进度恢复」。
+                  const resumeAt = resumeAtRef.current;
+                  if (resumeAt != null) {
+                    resumeAtRef.current = null;
+                    restoredRef.current = true;
+                    element.currentTime = resumeAt / 1000;
+                    setCurrentMs(resumeAt);
+                    lastWriteRef.current = resumeAt;
+                    void element.play().catch(() => {});
+                    return;
                   }
                   // 恢复上次位置：有句序号时从该句开头起（字幕接入后），否则按毫秒。
                   const media = rowRef.current;
@@ -614,10 +1066,18 @@ export function PlayerPage({ id }: PlayerPageProps) {
                     lastWriteRef.current = target;
                   }
                 }}
-                onError={() => setFailed(true)}
+                onError={(event) => handleMediaError(event.currentTarget)}
                 onEnded={() => setPlaying(false)}
                 onWaiting={() => setBuffering(true)}
-                onPlaying={() => setBuffering(false)}
+                onPlaying={() => {
+                  setBuffering(false);
+                  // 预判可疑但实际能解码出声画，就把状态提升为可播放。
+                  const media = rowRef.current;
+                  if (media && playStatus !== "ok") {
+                    setPlayStatus("ok");
+                    void mediaApi.setPlayStatus(media.id, "ok").catch(() => {});
+                  }
+                }}
                 onCanPlay={() => setBuffering(false)}
                 onProgress={(event) => {
                   const ranges = event.currentTarget.buffered;
@@ -627,17 +1087,126 @@ export function PlayerPage({ id }: PlayerPageProps) {
                 }}
               />
 
-              {!src && !failed && (
+              {!src && !failed && !probeBlocked && !lost && (
                 <div className="stage-hint">正在打开副本…</div>
               )}
 
-              {failed && (
+              {showFormatHint && !lost && (
+                <div className="stage-banner" role="status">
+                  <span>这个格式可能无法播放（MKV 等容器依赖系统解码器）</span>
+                  <button
+                    type="button"
+                    onClick={() => void openExternal()}
+                  >
+                    用系统播放器打开
+                  </button>
+                  <button
+                    type="button"
+                    className="stage-banner-close"
+                    title="关闭提示"
+                    aria-label="关闭提示"
+                    onClick={() => setHintClosed(true)}
+                  >
+                    <X size={12} />
+                  </button>
+                </div>
+              )}
+
+              {probeBlocked && !lost && (
                 <div className="stage-error">
                   <FileWarning size={22} />
-                  <span>无法播放这个文件</span>
+                  <span>当前系统无法播放此格式</span>
                   <small>
-                    副本可能已损坏，或当前系统不支持该编码；可回到素材库重新导入
+                    上次播放时解码失败，已记录该素材在当前系统不可播放。
+                    可以用系统播放器打开，或仍尝试一次。
                   </small>
+                  <div className="stage-actions">
+                    <Button
+                      variant="primary"
+                      icon={<ExternalLink size={13} />}
+                      onClick={() => void openExternal()}
+                    >
+                      用系统播放器打开
+                    </Button>
+                    <Button
+                      variant="secondary"
+                      onClick={() => void retryPlayback()}
+                    >
+                      仍然尝试播放
+                    </Button>
+                    <Button
+                      variant="ghost"
+                      onClick={() => navigate({ page: "library", view: "all" })}
+                    >
+                      返回素材库
+                    </Button>
+                  </div>
+                </div>
+              )}
+
+              {failed && !probeBlocked && !lost && (
+                <div className="stage-error">
+                  <FileWarning size={22} />
+                  <span>
+                    {unsupported ? "当前系统无法播放此格式" : "无法播放这个文件"}
+                  </span>
+                  <small>
+                    {unsupported
+                      ? "副本使用了当前内核不支持的容器或编码（如 MKV / H.265），可以交给系统播放器，或回到素材库换成其他格式。"
+                      : "副本可能已损坏或读取失败；可回到素材库重新导入，或换系统播放器试试。"}
+                  </small>
+                  <div className="stage-actions">
+                    <Button
+                      variant="primary"
+                      icon={<ExternalLink size={13} />}
+                      onClick={() => void openExternal()}
+                    >
+                      用系统播放器打开
+                    </Button>
+                    {!unsupported && src && (
+                      <Button
+                        variant="secondary"
+                        onClick={() => void retryPlayback()}
+                      >
+                        重试
+                      </Button>
+                    )}
+                    <Button
+                      variant="ghost"
+                      onClick={() => navigate({ page: "library", view: "all" })}
+                    >
+                      返回素材库
+                    </Button>
+                  </div>
+                </div>
+              )}
+
+              {lost && (
+                <div className="stage-error">
+                  <FileWarning size={22} />
+                  <span>文件已不可用</span>
+                  <small>
+                    副本可能被移动、删除，或所在磁盘已断开。把文件放回原位置后点「重试」继续播放；
+                    无法恢复时回素材库点「重新导入」。
+                  </small>
+                  {lostNotice && (
+                    <span className="stage-notice">{lostNotice}</span>
+                  )}
+                  <div className="stage-actions">
+                    <Button
+                      variant="primary"
+                      icon={<RotateCcw size={13} />}
+                      onClick={() => void retryLost()}
+                    >
+                      重试
+                    </Button>
+                    <Button
+                      variant="ghost"
+                      onClick={() => navigate({ page: "library", view: "all" })}
+                    >
+                      返回素材库
+                    </Button>
+                  </div>
                 </div>
               )}
             </div>
@@ -729,6 +1298,16 @@ export function PlayerPage({ id }: PlayerPageProps) {
               <button
                 type="button"
                 className="console-icon"
+                title={subtitle ? "替换字幕文件" : "加载字幕文件"}
+                disabled={subtitleBusy || !row}
+                onClick={() => void pickSubtitle()}
+              >
+                <Captions size={15} />
+              </button>
+
+              <button
+                type="button"
+                className="console-icon"
                 title="全屏（后续任务接入）"
                 disabled
               >
@@ -751,20 +1330,16 @@ export function PlayerPage({ id }: PlayerPageProps) {
           onDoubleClick={() => commitPanelWidth(PANEL_DEFAULT)}
         />
 
-        <aside className="subtitle-panel">
-          <div className="panel-head">
-            <span className="panel-title">字幕时间轴</span>
-            <span className="panel-count">未加载</span>
-          </div>
-
-          <div className="panel-empty">
-            <Captions size={22} />
-            <span>还没有可用字幕</span>
-            <small>字幕解析与高亮在 D-22 之后接入，这里先占位</small>
-          </div>
-
-          <div className="panel-foot">点击字幕跳转播放</div>
-        </aside>
+        <SubtitlePanel
+          subtitle={subtitle}
+          cues={cues}
+          activeIndex={activeCue}
+          loading={cuesLoading}
+          busy={subtitleBusy}
+          onLoadSubtitle={() => void pickSubtitle()}
+          onEncodingChange={(value) => void changeEncoding(value)}
+          onSeekCue={seekToCue}
+        />
       </div>
     </div>
   );

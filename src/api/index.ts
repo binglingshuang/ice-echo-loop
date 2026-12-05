@@ -3,4 +3,12 @@ export { mediaApi } from "./media";
 export { subtitleApi } from "./subtitle";
 export { prefApi } from "./prefs";
 export { fsApi } from "./fs";
-export type { AppPaths, MediaCounts, MediaRow, SubtitleRow } from "./types";
+export type {
+  AppPaths,
+  CueRow,
+  MediaCounts,
+  MediaRow,
+  PlayStatus,
+  SubtitleLoadResult,
+  SubtitleRow,
+} from "./types";

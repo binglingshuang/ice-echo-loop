@@ -3,13 +3,16 @@
 
 use crate::db::{self, Db};
 use crate::error::AppError;
-use crate::models::{AppPaths, MediaCounts, MediaRow, SubtitleRow};
+use crate::models::{AppPaths, CueRow, MediaCounts, MediaRow, SubtitleLoadResult, SubtitleRow};
+use crate::subtitle;
 use rusqlite::{Connection, OptionalExtension};
 use std::collections::HashMap;
 use std::fs::{self, File};
 use std::io::{Read, Write};
 use std::path::{Path, PathBuf};
-use tauri::State;
+use tauri::{AppHandle, State};
+use tauri_plugin_opener::OpenerExt;
+use uuid::Uuid;
 use xxhash_rust::xxh3::Xxh3;
 
 fn with_conn<T>(
@@ -42,6 +45,7 @@ fn map_media(row: &rusqlite::Row<'_>) -> rusqlite::Result<MediaRow> {
         last_cue_index: row.get("last_cue_index")?,
         meta_failed: row.get::<_, i64>("meta_failed")? != 0,
         missing: row.get::<_, i64>("missing")? != 0,
+        play_status: row.get("play_status")?,
         subtitle_id: row.get("subtitle_id")?,
         subtitle_line_count: row.get("subtitle_line_count")?,
     })
@@ -49,7 +53,7 @@ fn map_media(row: &rusqlite::Row<'_>) -> rusqlite::Result<MediaRow> {
 
 const MEDIA_SELECT: &str = "SELECT m.id, m.title, m.file_name, m.path, m.source_path, m.hash, \
      m.type, m.duration_ms, m.size, m.width, m.height, m.added_at, m.last_played_at, \
-     m.last_position_ms, m.last_cue_index, m.meta_failed, m.missing, \
+     m.last_position_ms, m.last_cue_index, m.meta_failed, m.missing, m.play_status, \
      s.id AS subtitle_id, s.line_count AS subtitle_line_count \
      FROM media m LEFT JOIN subtitle s ON s.media_id = m.id";
 
@@ -97,6 +101,59 @@ pub fn media_set_meta(
         }
         Ok(())
     })
+}
+
+/// 记录格式兼容性探测结果：`ok` / `maybe` / `no`。前端用 `canPlayType`
+/// 做首次判定，播放时真实 `error` 事件若判定为解码或容器不支持，再写 `no`。
+#[tauri::command]
+pub fn media_set_play_status(
+    db: State<'_, Db>,
+    id: String,
+    status: String,
+) -> Result<(), AppError> {
+    if !matches!(status.as_str(), "ok" | "maybe" | "no") {
+        return Err(AppError::invalid(format!("未知的兼容性状态：{status}")));
+    }
+    with_conn(&db, |conn| {
+        let changed = conn.execute(
+            "UPDATE media SET play_status = ?2 WHERE id = ?1",
+            rusqlite::params![id, status],
+        )?;
+        if changed == 0 {
+            return Err(AppError::not_found("素材不存在"));
+        }
+        Ok(())
+    })
+}
+
+/// 用系统默认播放器打开库内副本（WebView 无法解码的格式兜底）。
+#[tauri::command]
+pub fn media_open_external(
+    app: AppHandle,
+    db: State<'_, Db>,
+    id: String,
+) -> Result<(), AppError> {
+    let (relative, missing): (String, i64) = with_conn(&db, |conn| {
+        conn.query_row(
+            "SELECT path, missing FROM media WHERE id = ?1",
+            [&id],
+            |row| Ok((row.get(0)?, row.get(1)?)),
+        )
+        .optional()?
+        .ok_or_else(|| AppError::not_found("素材不存在"))
+    })?;
+
+    let absolute = db.root.join(&relative);
+    if missing != 0 || !absolute.is_file() {
+        return Err(AppError::not_found("素材副本不存在，请先重新导入"));
+    }
+
+    app.opener()
+        .open_path(absolute.display().to_string(), None::<&str>)
+        .map_err(|error| {
+            eprintln!("[open-external] {error}");
+            AppError::new("open_failed", "无法用系统播放器打开这个文件")
+        })
 }
 
 #[tauri::command]
@@ -419,8 +476,9 @@ pub fn media_check(db: State<'_, Db>, id: String) -> Result<bool, AppError> {
             .ok_or_else(|| AppError::not_found("素材不存在"))?;
 
         let intact = copy_intact(&db.root, &path, size);
+        // 播放页每 2s 轮询一次，标记没变时不动库，减少无谓写入。
         conn.execute(
-            "UPDATE media SET missing = ?2 WHERE id = ?1",
+            "UPDATE media SET missing = ?2 WHERE id = ?1 AND missing <> ?2",
             rusqlite::params![id, i64::from(!intact)],
         )?;
         Ok(intact)
@@ -494,31 +552,220 @@ pub fn media_reimport(db: State<'_, Db>, id: String, source: String) -> Result<(
 
 // ---------- subtitle ----------
 
+fn subtitle_row(conn: &Connection, media_id: &str) -> Result<Option<SubtitleRow>, AppError> {
+    let row = conn
+        .query_row(
+            "SELECT id, media_id, path, format, encoding, offset_ms, line_count \
+             FROM subtitle WHERE media_id = ?1 LIMIT 1",
+            [media_id],
+            |row| {
+                Ok(SubtitleRow {
+                    id: row.get("id")?,
+                    media_id: row.get("media_id")?,
+                    path: row.get("path")?,
+                    format: row.get("format")?,
+                    encoding: row.get("encoding")?,
+                    offset_ms: row.get("offset_ms")?,
+                    line_count: row.get("line_count")?,
+                })
+            },
+        )
+        .optional()?;
+    Ok(row)
+}
+
 #[tauri::command]
 pub fn subtitle_get_by_media(
     db: State<'_, Db>,
     media_id: String,
 ) -> Result<Option<SubtitleRow>, AppError> {
+    with_conn(&db, |conn| subtitle_row(conn, &media_id))
+}
+
+/// 读取某个素材的全部句子。数量可能到 10 万级，只返回渲染必需字段。
+#[tauri::command]
+pub fn subtitle_cues(db: State<'_, Db>, media_id: String) -> Result<Vec<CueRow>, AppError> {
     with_conn(&db, |conn| {
-        let row = conn
-            .query_row(
-                "SELECT id, media_id, path, format, encoding, offset_ms, line_count \
-                 FROM subtitle WHERE media_id = ?1 LIMIT 1",
-                [&media_id],
-                |row| {
-                    Ok(SubtitleRow {
-                        id: row.get("id")?,
-                        media_id: row.get("media_id")?,
-                        path: row.get("path")?,
-                        format: row.get("format")?,
-                        encoding: row.get("encoding")?,
-                        offset_ms: row.get("offset_ms")?,
-                        line_count: row.get("line_count")?,
-                    })
-                },
-            )
-            .optional()?;
-        Ok(row)
+        let mut stmt = conn.prepare(
+            "SELECT c.\"index\", c.start_ms, c.end_ms, c.text FROM cue c \
+             JOIN subtitle s ON s.id = c.subtitle_id \
+             WHERE s.media_id = ?1 ORDER BY c.\"index\"",
+        )?;
+        let rows = stmt
+            .query_map([&media_id], |row| {
+                Ok(CueRow {
+                    index: row.get(0)?,
+                    start_ms: row.get(1)?,
+                    end_ms: row.get(2)?,
+                    text: row.get(3)?,
+                })
+            })?
+            .collect::<rusqlite::Result<Vec<_>>>()?;
+        Ok(rows)
+    })
+}
+
+const SUBTITLE_MAX_BYTES: u64 = 50 * 1024 * 1024;
+
+fn read_subtitle_file(path: &Path) -> Result<Vec<u8>, AppError> {
+    let metadata =
+        fs::metadata(path).map_err(|_| AppError::invalid("字幕文件不存在或无法读取"))?;
+    if !metadata.is_file() {
+        return Err(AppError::invalid("请选择一个字幕文件"));
+    }
+    if metadata.len() > SUBTITLE_MAX_BYTES {
+        return Err(AppError::invalid("字幕文件过大（上限 50 MB）"));
+    }
+    fs::read(path).map_err(|error| {
+        eprintln!("[subtitle] {error}");
+        AppError::new("io_error", "没有读取字幕文件的权限")
+    })
+}
+
+/// 批量写入句子，调用方负责开启事务。
+fn insert_cues(conn: &Connection, subtitle_id: &str, cues: &[subtitle::Cue]) -> Result<(), AppError> {
+    let mut stmt = conn.prepare(
+        "INSERT INTO cue (subtitle_id, \"index\", start_ms, end_ms, text) \
+         VALUES (?1, ?2, ?3, ?4, ?5)",
+    )?;
+    for (index, cue) in cues.iter().enumerate() {
+        stmt.execute(rusqlite::params![
+            subtitle_id,
+            index as i64,
+            cue.start_ms,
+            cue.end_ms,
+            cue.text
+        ])?;
+    }
+    Ok(())
+}
+
+/// 加载字幕：校验格式 → 解码 → 解析 → 复制副本 → 在一个事务里替换绑定与句子。
+#[tauri::command]
+pub fn subtitle_import(
+    db: State<'_, Db>,
+    media_id: String,
+    source: String,
+    encoding: Option<String>,
+) -> Result<SubtitleLoadResult, AppError> {
+    let source_path = PathBuf::from(&source);
+    let ext = source_path
+        .extension()
+        .map(|value| value.to_string_lossy().to_ascii_lowercase())
+        .unwrap_or_default();
+    if !subtitle::is_supported_extension(&ext) {
+        return Err(AppError::invalid("不支持的格式，请选择 srt / vtt / txt 字幕"));
+    }
+
+    let bytes = read_subtitle_file(&source_path)?;
+    let decoded = subtitle::decode(&bytes, encoding.as_deref())?;
+    let format = subtitle::format_of(&ext);
+    let cues = subtitle::parse(&decoded.text, format)?;
+
+    let subtitle_id = Uuid::new_v4().to_string();
+    let relative = format!("media/{subtitle_id}.{ext}");
+    let dest = db.root.join(&relative);
+    fs::create_dir_all(db.media_dir())?;
+    if let Err(error) = fs::write(&dest, &bytes) {
+        eprintln!("[subtitle] {error}");
+        return Err(AppError::new(
+            "io_error",
+            "无法保存字幕副本，请检查磁盘空间",
+        ));
+    }
+
+    let line_count = cues.len() as i64;
+    let stored_encoding = encoding.clone();
+
+    let written = with_conn(&db, |conn| {
+        let exists: i64 = conn.query_row(
+            "SELECT COUNT(*) FROM media WHERE id = ?1",
+            [&media_id],
+            |row| row.get(0),
+        )?;
+        if exists == 0 {
+            return Err(AppError::not_found("素材不存在"));
+        }
+
+        let tx = conn.unchecked_transaction()?;
+        // 替换只改绑定：旧 subtitle 行删除（cue 级联），磁盘上的旧字幕副本保留。
+        tx.execute("DELETE FROM subtitle WHERE media_id = ?1", [&media_id])?;
+        tx.execute(
+            "INSERT INTO subtitle \
+             (id, media_id, path, format, encoding, offset_ms, line_count) \
+             VALUES (?1, ?2, ?3, ?4, ?5, 0, ?6)",
+            rusqlite::params![
+                subtitle_id,
+                media_id,
+                relative,
+                format,
+                stored_encoding,
+                line_count
+            ],
+        )?;
+        insert_cues(&tx, &subtitle_id, &cues)?;
+        tx.commit()?;
+        Ok(())
+    });
+
+    if let Err(error) = written {
+        let _ = fs::remove_file(&dest);
+        return Err(error);
+    }
+
+    Ok(SubtitleLoadResult {
+        subtitle: SubtitleRow {
+            id: subtitle_id,
+            media_id,
+            path: relative,
+            format: format.to_string(),
+            encoding: stored_encoding,
+            offset_ms: 0,
+            line_count,
+        },
+        count: line_count,
+        suspect: decoded.suspect,
+    })
+}
+
+/// 手动切换编码后重新解码、解析并替换句子；`None` 表示回到自动识别。
+#[tauri::command]
+pub fn subtitle_set_encoding(
+    db: State<'_, Db>,
+    media_id: String,
+    encoding: Option<String>,
+) -> Result<SubtitleLoadResult, AppError> {
+    let (subtitle_id, relative, format): (String, String, String) = with_conn(&db, |conn| {
+        conn.query_row(
+            "SELECT id, path, format FROM subtitle WHERE media_id = ?1",
+            [&media_id],
+            |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?)),
+        )
+        .optional()?
+        .ok_or_else(|| AppError::not_found("这个素材还没有字幕"))
+    })?;
+
+    let bytes = read_subtitle_file(&db.root.join(&relative))?;
+    let decoded = subtitle::decode(&bytes, encoding.as_deref())?;
+    let cues = subtitle::parse(&decoded.text, &format)?;
+    let line_count = cues.len() as i64;
+
+    let updated = with_conn(&db, |conn| {
+        let tx = conn.unchecked_transaction()?;
+        tx.execute(
+            "UPDATE subtitle SET encoding = ?2, line_count = ?3 WHERE id = ?1",
+            rusqlite::params![subtitle_id, encoding, line_count],
+        )?;
+        tx.execute("DELETE FROM cue WHERE subtitle_id = ?1", [&subtitle_id])?;
+        insert_cues(&tx, &subtitle_id, &cues)?;
+        tx.commit()?;
+        subtitle_row(conn, &media_id)?.ok_or_else(|| AppError::not_found("这个素材还没有字幕"))
+    })?;
+
+    Ok(SubtitleLoadResult {
+        subtitle: updated,
+        count: line_count,
+        suspect: decoded.suspect,
     })
 }
 

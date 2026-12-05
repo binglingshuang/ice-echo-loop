@@ -24,6 +24,8 @@ pub struct MediaRow {
     pub last_cue_index: Option<i64>,
     pub meta_failed: bool,
     pub missing: bool,
+    /// 格式兼容性：`ok` 可播放 / `maybe` 可能无法播放 / `no` 当前系统无法播放 / NULL 未探测。
+    pub play_status: Option<String>,
     pub subtitle_id: Option<String>,
     pub subtitle_line_count: Option<i64>,
 }
@@ -48,6 +50,26 @@ pub struct SubtitleRow {
     pub encoding: Option<String>,
     pub offset_ms: i64,
     pub line_count: i64,
+}
+
+#[derive(Debug, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct CueRow {
+    /// 句序号，从 0 开始，与库内 `cue.index` 一致。
+    pub index: i64,
+    pub start_ms: i64,
+    pub end_ms: i64,
+    pub text: String,
+}
+
+#[derive(Debug, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct SubtitleLoadResult {
+    pub subtitle: SubtitleRow,
+    /// 解析出的句子数。
+    pub count: i64,
+    /// 解码后出现替换符，提示用户可能需要手动切换编码。
+    pub suspect: bool,
 }
 
 #[derive(Debug, Serialize)]

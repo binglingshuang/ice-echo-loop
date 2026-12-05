@@ -1,3 +1,6 @@
+/** 格式兼容性：`ok` 可播放 / `maybe` 可能无法播放 / `no` 当前系统无法播放。 */
+export type PlayStatus = "ok" | "maybe" | "no";
+
 export interface MediaRow {
   id: string;
   title: string;
@@ -16,6 +19,7 @@ export interface MediaRow {
   lastCueIndex: number | null;
   metaFailed: boolean;
   missing: boolean;
+  playStatus: PlayStatus | null;
   subtitleId: string | null;
   subtitleLineCount: number | null;
 }
@@ -35,6 +39,21 @@ export interface SubtitleRow {
   encoding: string | null;
   offsetMs: number;
   lineCount: number;
+}
+
+/** 字幕单句：只含渲染必需字段，10 万句时也能控制传输体积。 */
+export interface CueRow {
+  index: number;
+  startMs: number;
+  endMs: number;
+  text: string;
+}
+
+export interface SubtitleLoadResult {
+  subtitle: SubtitleRow;
+  count: number;
+  /** 解码后出现异常字符，提示用户可能需要切换编码。 */
+  suspect: boolean;
 }
 
 export interface AppPaths {

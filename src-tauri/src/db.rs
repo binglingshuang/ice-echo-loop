@@ -11,7 +11,7 @@ use std::time::{SystemTime, UNIX_EPOCH};
 use tauri::{AppHandle, Manager};
 
 /// 当前数据库结构版本，写入 `PRAGMA user_version`。
-pub const SCHEMA_VERSION: i64 = 1;
+pub const SCHEMA_VERSION: i64 = 2;
 
 /// 第一个版本的全部表与索引。
 const SCHEMA_V1: &str = r#"
@@ -65,6 +65,9 @@ CREATE INDEX IF NOT EXISTS idx_media_hash ON media (hash);
 CREATE INDEX IF NOT EXISTS idx_subtitle_media ON subtitle (media_id);
 "#;
 
+/// v2：记录格式兼容性探测结果（`ok` / `maybe` / `no`，NULL 表示尚未探测）。
+const SCHEMA_V2: &str = "ALTER TABLE media ADD COLUMN play_status TEXT;";
+
 /// 首次启动写入的默认偏好（已存在的 key 不覆盖）。
 const DEFAULT_PREFERENCES: &[(&str, &str)] = &[
     ("playback.speed", "1.0"),
@@ -113,11 +116,18 @@ pub fn open(path: &Path) -> rusqlite::Result<Connection> {
 
 /// 幂等迁移：根据 `user_version` 逐版升级。
 pub fn migrate(conn: &Connection) -> rusqlite::Result<()> {
-    let version: i64 = conn.query_row("PRAGMA user_version", [], |row| row.get(0))?;
+    let mut version: i64 = conn.query_row("PRAGMA user_version", [], |row| row.get(0))?;
 
     if version < 1 {
         conn.execute_batch(SCHEMA_V1)?;
-        conn.execute_batch(&format!("PRAGMA user_version = {SCHEMA_VERSION};"))?;
+        // 逐版推进版本号，避免新库一次写到最新版本而跳过后续迁移。
+        conn.pragma_update(None, "user_version", 1)?;
+        version = 1;
+    }
+
+    if version < 2 {
+        conn.execute_batch(SCHEMA_V2)?;
+        conn.pragma_update(None, "user_version", SCHEMA_VERSION)?;
     }
 
     seed_default_preferences(conn)?;
@@ -251,6 +261,32 @@ mod tests {
             )
             .unwrap();
         assert_eq!(remember, "true");
+    }
+
+    #[test]
+    fn upgrades_v1_database_and_keeps_rows() {
+        let conn = Connection::open_in_memory().unwrap();
+        conn.execute_batch(SCHEMA_V1).unwrap();
+        conn.pragma_update(None, "user_version", 1).unwrap();
+        conn.execute(
+            "INSERT INTO media (id, title, file_name, path, type, added_at) \
+             VALUES ('m1', 'old', 'a.mp4', 'media/a.mp4', 'video', 0)",
+            [],
+        )
+        .unwrap();
+
+        migrate(&conn).unwrap();
+
+        let status: Option<String> = conn
+            .query_row("SELECT play_status FROM media WHERE id = 'm1'", [], |r| {
+                r.get(0)
+            })
+            .unwrap();
+        assert!(status.is_none(), "旧素材应保持未探测状态");
+        let version: i64 = conn
+            .query_row("PRAGMA user_version", [], |r| r.get(0))
+            .unwrap();
+        assert_eq!(version, SCHEMA_VERSION);
     }
 
     #[test]

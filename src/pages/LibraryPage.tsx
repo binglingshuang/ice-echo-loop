@@ -11,9 +11,10 @@ import {
   Upload,
 } from "lucide-react";
 import { useVirtualizer } from "@tanstack/react-virtual";
-import { mediaApi, prefApi, type MediaRow } from "../api";
+import { mediaApi, prefApi, subtitleApi, type MediaRow } from "../api";
 import { navigate, type LibraryView } from "../app/router";
 import { probeMediaMeta } from "../lib/mediaMeta";
+import { probePlayability } from "../lib/playability";
 import { resolveMediaSrc } from "../lib/mediaSrc";
 import { Button } from "../ui/Button";
 import { ConfirmDialog } from "../ui/ConfirmDialog";
@@ -197,6 +198,7 @@ export function LibraryPage({ view }: LibraryPageProps) {
   } | null>(null);
   const [busy, setBusy] = useState(false);
   const [reimporting, setReimporting] = useState<string | null>(null);
+  const [subtitlePicking, setSubtitlePicking] = useState<string | null>(null);
   const itemsRef = useRef<MediaRow[]>([]);
   itemsRef.current = items;
   const probingRef = useRef<Set<string>>(new Set());
@@ -284,6 +286,44 @@ export function LibraryPage({ view }: LibraryPageProps) {
         } catch {
           probingRef.current.delete(row.id);
         }
+      }
+    })();
+
+    return () => {
+      disposed = true;
+    };
+  }, [loading, version]);
+
+  // 导入后（或旧库升级后）对未探测过的素材做一次格式预判：列表先用黄色标签
+  // 提示「可能无法播放」，真正不支持时再由播放页的 error 事件改写为「无法播放」。
+  useEffect(() => {
+    if (loading) {
+      return;
+    }
+    const pending = itemsRef.current.filter(
+      (item) => item.playStatus == null && !item.missing,
+    );
+    if (pending.length === 0) {
+      return;
+    }
+
+    let disposed = false;
+    void (async () => {
+      for (const row of pending) {
+        const status = probePlayability(row.fileName);
+        try {
+          await mediaApi.setPlayStatus(row.id, status);
+        } catch {
+          // 写库失败不影响本次显示，下次刷新会重试。
+        }
+        if (disposed) {
+          return;
+        }
+        setItems((prev) =>
+          prev.map((item) =>
+            item.id === row.id ? { ...item, playStatus: status } : item,
+          ),
+        );
       }
     })();
 
@@ -535,6 +575,38 @@ export function LibraryPage({ view }: LibraryPageProps) {
     }
   }
 
+  /** 给某个素材挑一个字幕文件；失败提示由 api 层统一弹出。 */
+  async function pickSubtitle(item: MediaRow) {
+    setMenu(null);
+    if (subtitlePicking === item.id) {
+      return;
+    }
+    try {
+      const picked = await open({
+        multiple: false,
+        title: `为《${item.title}》选择字幕`,
+        filters: [
+          { name: "字幕文件", extensions: ["srt", "vtt", "txt"] },
+          { name: "所有文件", extensions: ["*"] },
+        ],
+      });
+      if (typeof picked !== "string") {
+        return;
+      }
+      setSubtitlePicking(item.id);
+      const result = await subtitleApi.importFile(item.id, picked);
+      bump();
+      toast.success(`已加载字幕，共 ${result.count} 句`);
+      if (result.suspect) {
+        toast.info("字幕里可能有异常字符，可在播放页切换编码");
+      }
+    } catch {
+      // 错误提示已由 api 层统一弹出。
+    } finally {
+      setSubtitlePicking(null);
+    }
+  }
+
   async function pickFiles() {
     try {
       const picked = await open({
@@ -749,8 +821,16 @@ export function LibraryPage({ view }: LibraryPageProps) {
                         ) : (
                           <Tag variant="warn">无字幕</Tag>
                         )}
-                        {item.metaFailed && (
-                          <Tag variant="warn">元信息读取失败</Tag>
+                        {item.metaFailed &&
+                          item.playStatus !== "maybe" &&
+                          item.playStatus !== "no" && (
+                            <Tag variant="warn">元信息读取失败</Tag>
+                          )}
+                        {item.playStatus === "maybe" && (
+                          <Tag variant="warn">可能无法播放</Tag>
+                        )}
+                        {item.playStatus === "no" && (
+                          <Tag variant="err">当前系统无法播放</Tag>
                         )}
                       </div>
                     </div>
@@ -841,6 +921,13 @@ export function LibraryPage({ view }: LibraryPageProps) {
               style={{ left: menu.x, top: menu.y }}
               onMouseDown={(event) => event.stopPropagation()}
             >
+              <button
+                type="button"
+                disabled={subtitlePicking === item.id || item.missing}
+                onClick={() => void pickSubtitle(item)}
+              >
+                {item.subtitleId ? "替换字幕…" : "加载字幕…"}
+              </button>
               <button type="button" onClick={() => openRename(item)}>
                 重命名
               </button>

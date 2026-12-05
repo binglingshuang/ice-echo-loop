@@ -3,6 +3,7 @@ mod db;
 mod error;
 mod import;
 mod models;
+mod subtitle;
 
 use tauri::Manager;
 
@@ -28,6 +29,8 @@ pub fn run() {
             commands::media_list,
             commands::media_get,
             commands::media_set_meta,
+            commands::media_set_play_status,
+            commands::media_open_external,
             commands::media_counts,
             commands::media_rename,
             commands::media_set_progress,
@@ -36,6 +39,9 @@ pub fn run() {
             commands::media_check,
             commands::media_reimport,
             commands::subtitle_get_by_media,
+            commands::subtitle_cues,
+            commands::subtitle_import,
+            commands::subtitle_set_encoding,
             commands::pref_all,
             commands::pref_set,
             commands::fs_app_paths,

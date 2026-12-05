@@ -1,5 +1,5 @@
 import { call } from "./client";
-import type { MediaCounts, MediaRow } from "./types";
+import type { MediaCounts, MediaRow, PlayStatus } from "./types";
 
 export interface MediaMetaInput {
   durationMs: number | null;
@@ -30,4 +30,9 @@ export const mediaApi = {
   /** 用重新选择的原始文件恢复副本（文件名、大小、内容需与记录一致）。 */
   reimport: (id: string, source: string) =>
     call<void>("media_reimport", { id, source }),
+  /** 记录格式兼容性探测结果。 */
+  setPlayStatus: (id: string, status: PlayStatus) =>
+    call<void>("media_set_play_status", { id, status }),
+  /** 用系统默认播放器打开库内副本。 */
+  openExternal: (id: string) => call<void>("media_open_external", { id }),
 };
