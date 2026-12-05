@@ -1,10 +1,22 @@
 import { useEffect, useRef, useState } from "react";
 import { open } from "@tauri-apps/plugin-dialog";
-import { FolderOpen, FolderPlus, Music, Upload, Video } from "lucide-react";
-import { mediaApi, type MediaRow } from "../api";
+import {
+  ArrowDownWideNarrow,
+  FolderOpen,
+  FolderPlus,
+  MoreHorizontal,
+  Play,
+  RotateCcw,
+  Search,
+  Upload,
+} from "lucide-react";
+import { useVirtualizer } from "@tanstack/react-virtual";
+import { mediaApi, prefApi, type MediaRow } from "../api";
 import { navigate, type LibraryView } from "../app/router";
-import { probeMediaMeta, resolveMediaSrc } from "../lib/mediaMeta";
+import { probeMediaMeta } from "../lib/mediaMeta";
+import { resolveMediaSrc } from "../lib/mediaSrc";
 import { Button } from "../ui/Button";
+import { ConfirmDialog } from "../ui/ConfirmDialog";
 import { Tag } from "../ui/Tag";
 import { toast } from "../ui/toast";
 import { useImportStore } from "../ui/importStore";
@@ -17,7 +29,7 @@ const COPY: Record<LibraryView, { title: string; sub: string; empty: string }> =
   all: {
     title: "素材库",
     sub: "全部为本地文件",
-    empty: "还没有素材，导入后会显示在这里",
+    empty: "还没有素材，点右上角「导入文件」或「导入文件夹」",
   },
   recent: {
     title: "最近播放",
@@ -46,6 +58,10 @@ const MEDIA_EXTENSIONS = [
   "txt",
 ];
 
+function pad(value: number): string {
+  return String(value).padStart(2, "0");
+}
+
 function formatDuration(ms: number | null): string {
   if (ms == null) {
     return "--";
@@ -55,9 +71,92 @@ function formatDuration(ms: number | null): string {
   const minutes = Math.floor((seconds % 3600) / 60);
   const rest = seconds % 60;
   if (hours > 0) {
-    return `${hours}:${String(minutes).padStart(2, "0")}:${String(rest).padStart(2, "0")}`;
+    return `${hours}:${pad(minutes)}:${pad(rest)}`;
   }
-  return `${String(minutes).padStart(2, "0")}:${String(rest).padStart(2, "0")}`;
+  return `${pad(minutes)}:${pad(rest)}`;
+}
+
+function formatLastPlayed(ts: number | null): string {
+  if (ts == null) {
+    return "未播放";
+  }
+  const date = new Date(ts);
+  const now = new Date();
+  const dayStart = (value: Date) =>
+    new Date(value.getFullYear(), value.getMonth(), value.getDate()).getTime();
+  const days = Math.round((dayStart(now) - dayStart(date)) / 86_400_000);
+  const time = `${pad(date.getHours())}:${pad(date.getMinutes())}`;
+
+  if (days <= 0) {
+    return `今天 ${time}`;
+  }
+  if (days === 1) {
+    return `昨天 ${time}`;
+  }
+  if (days < 7) {
+    return `${days} 天前`;
+  }
+  if (days < 14) {
+    return "上周";
+  }
+  if (date.getFullYear() === now.getFullYear()) {
+    return `${date.getMonth() + 1} 月 ${date.getDate()} 日`;
+  }
+  return `${date.getFullYear()}-${pad(date.getMonth() + 1)}-${pad(date.getDate())}`;
+}
+
+type FilterKey = "all" | "video" | "audio" | "nosub";
+type SortKey = "recent" | "added" | "name" | "duration";
+type ChipState = { type: "all" | "video" | "audio"; noSub: boolean };
+
+function parseChip(value: string | undefined): ChipState | null {
+  if (!value) {
+    return null;
+  }
+  if (value === "all") {
+    return { type: "all", noSub: false };
+  }
+  if (value === "nosub") {
+    return { type: "all", noSub: true };
+  }
+  const [type, flag] = value.split("+");
+  if (type !== "video" && type !== "audio") {
+    return null;
+  }
+  return { type, noSub: flag === "nosub" };
+}
+
+function serializeChip(state: ChipState): string {
+  if (state.type === "all") {
+    return state.noSub ? "nosub" : "all";
+  }
+  return state.noSub ? `${state.type}+nosub` : state.type;
+}
+
+const FILTERS: { key: FilterKey; label: string }[] = [
+  { key: "all", label: "全部" },
+  { key: "video", label: "视频" },
+  { key: "audio", label: "音频" },
+  { key: "nosub", label: "无字幕" },
+];
+
+const SORTS: { key: SortKey; label: string }[] = [
+  { key: "recent", label: "最近播放" },
+  { key: "added", label: "导入时间" },
+  { key: "name", label: "名称" },
+  { key: "duration", label: "时长" },
+];
+
+function formatSize(bytes: number): string {
+  const gb = bytes / 1024 ** 3;
+  if (gb >= 1) {
+    return `${gb.toFixed(1)} GB`;
+  }
+  const mb = bytes / 1024 ** 2;
+  if (mb >= 1) {
+    return `${mb.toFixed(1)} MB`;
+  }
+  return `${Math.max(1, Math.round(bytes / 1024))} KB`;
 }
 
 function filterByView(items: MediaRow[], view: LibraryView): MediaRow[] {
@@ -75,11 +174,57 @@ export function LibraryPage({ view }: LibraryPageProps) {
   const version = useImportStore((state) => state.version);
   const importRunning = useImportStore((state) => state.status === "running");
   const startImport = useImportStore((state) => state.start);
+  const bump = useImportStore((state) => state.bump);
   const [items, setItems] = useState<MediaRow[]>([]);
   const [loading, setLoading] = useState(true);
+  const [query, setQuery] = useState("");
+  const [filter, setFilter] = useState<ChipState>({ type: "all", noSub: false });
+  const [sort, setSort] = useState<SortKey>("recent");
+  const [menu, setMenu] = useState<{ id: string; x: number; y: number } | null>(
+    null,
+  );
+  const [renameTarget, setRenameTarget] = useState<MediaRow | null>(null);
+  const [renameValue, setRenameValue] = useState("");
+  const [confirmTarget, setConfirmTarget] = useState<{
+    item: MediaRow;
+    mode: "remove" | "trash";
+  } | null>(null);
+  const [busy, setBusy] = useState(false);
+  const [reimporting, setReimporting] = useState<string | null>(null);
   const itemsRef = useRef<MediaRow[]>([]);
   itemsRef.current = items;
   const probingRef = useRef<Set<string>>(new Set());
+  const scrollRef = useRef<HTMLDivElement>(null);
+
+  useEffect(() => {
+    let disposed = false;
+    setLoading(true);
+    mediaApi
+      .list()
+      .then((rows) => {
+        if (!disposed) {
+          setItems(rows);
+        }
+      })
+      .catch(() => {
+        // 错误提示已由 api 层 toast 展示。
+      })
+      .finally(() => {
+        if (!disposed) {
+          setLoading(false);
+        }
+      });
+    return () => {
+      disposed = true;
+    };
+  }, [version]);
+
+  // 列表重载（导入、重新导入、重命名等）后允许对之前失败过的条目重试元信息。
+  useEffect(() => {
+    if (!loading) {
+      probingRef.current.clear();
+    }
+  }, [version, loading]);
 
   // 导入或启动后，为尚未读取元信息的素材补时长与分辨率。
   useEffect(() => {
@@ -90,6 +235,8 @@ export function LibraryPage({ view }: LibraryPageProps) {
       (item) =>
         item.durationMs == null &&
         !item.metaFailed &&
+        // 副本缺失时探测必然失败，等重新导入后再补。
+        !item.missing &&
         !probingRef.current.has(item.id),
     );
     if (pending.length === 0) {
@@ -139,30 +286,232 @@ export function LibraryPage({ view }: LibraryPageProps) {
     };
   }, [loading, version]);
 
+  const inView = filterByView(items, view);
+  const keyword = query.trim().toLowerCase();
+  const searched = keyword
+    ? inView.filter(
+        (item) =>
+          item.title.toLowerCase().includes(keyword) ||
+          item.fileName.toLowerCase().includes(keyword),
+      )
+    : inView;
+
+  const chipped = searched.filter((item) => {
+    if (filter.type === "video" && item.type !== "video") {
+      return false;
+    }
+    if (filter.type === "audio" && item.type !== "audio") {
+      return false;
+    }
+    if (filter.noSub && item.subtitleId != null) {
+      return false;
+    }
+    return true;
+  });
+
+  const visible = chipped.slice().sort((a, b) => {
+    if (sort === "name") {
+      return a.title.localeCompare(b.title, "zh-Hans-CN");
+    }
+    if (sort === "duration") {
+      return (b.durationMs ?? -1) - (a.durationMs ?? -1);
+    }
+    if (sort === "added") {
+      return b.addedAt - a.addedAt;
+    }
+    return (b.lastPlayedAt ?? 0) - (a.lastPlayedAt ?? 0);
+  });
+
+  const virtualizer = useVirtualizer({
+    count: visible.length,
+    getScrollElement: () => scrollRef.current,
+    estimateSize: () => 68,
+    overscan: 10,
+  });
+
   useEffect(() => {
     let disposed = false;
-    setLoading(true);
-    mediaApi
-      .list()
-      .then((rows) => {
-        if (!disposed) {
-          setItems(rows);
+    prefApi
+      .all()
+      .then((prefs) => {
+        if (disposed) {
+          return;
+        }
+        const savedFilter = parseChip(prefs["library.filter"]);
+        if (savedFilter) {
+          setFilter(savedFilter);
+        }
+        const savedSort = prefs["library.sort"];
+        if (SORTS.some((item) => item.key === savedSort)) {
+          setSort(savedSort as SortKey);
         }
       })
       .catch(() => {
-        // 错误提示已由 api 层 toast 展示。
-      })
-      .finally(() => {
-        if (!disposed) {
-          setLoading(false);
-        }
+        // 读取失败时保持默认值。
       });
     return () => {
       disposed = true;
     };
-  }, [version]);
+  }, []);
 
-  const visible = filterByView(items, view);
+  function changeFilter(next: ChipState) {
+    setFilter(next);
+    void prefApi.set("library.filter", serializeChip(next)).catch(() => {});
+  }
+
+  function isChipActive(key: FilterKey): boolean {
+    if (key === "all") {
+      return filter.type === "all" && !filter.noSub;
+    }
+    if (key === "nosub") {
+      return filter.noSub;
+    }
+    return filter.type === key;
+  }
+
+  function toggleChip(key: FilterKey) {
+    if (key === "all") {
+      changeFilter({ type: "all", noSub: false });
+      return;
+    }
+    if (key === "nosub") {
+      changeFilter({ ...filter, noSub: !filter.noSub });
+      return;
+    }
+    changeFilter({ type: key, noSub: filter.noSub });
+  }
+
+  function changeSort(next: SortKey) {
+    setSort(next);
+    void prefApi.set("library.sort", next).catch(() => {});
+  }
+
+  function cycleSort() {
+    const index = SORTS.findIndex((item) => item.key === sort);
+    changeSort(SORTS[(index + 1) % SORTS.length].key);
+  }
+
+  useEffect(() => {
+    if (!menu) {
+      return;
+    }
+    const close = () => setMenu(null);
+    const onKey = (event: KeyboardEvent) => {
+      if (event.key === "Escape") {
+        setMenu(null);
+      }
+    };
+    window.addEventListener("mousedown", close);
+    window.addEventListener("keydown", onKey);
+    window.addEventListener("scroll", close, true);
+    return () => {
+      window.removeEventListener("mousedown", close);
+      window.removeEventListener("keydown", onKey);
+      window.removeEventListener("scroll", close, true);
+    };
+  }, [menu]);
+
+  function openRename(item: MediaRow) {
+    setRenameValue(item.title);
+    setRenameTarget(item);
+    setMenu(null);
+  }
+
+  async function submitRename() {
+    if (!renameTarget || busy) {
+      return;
+    }
+    const title = renameValue.trim();
+    if (!title) {
+      toast.error("标题不能为空");
+      return;
+    }
+    setBusy(true);
+    try {
+      await mediaApi.rename(renameTarget.id, title);
+      setRenameTarget(null);
+      bump();
+      toast.success("已重命名");
+    } catch {
+      // 错误提示已由 api 层统一处理。
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  async function submitConfirm() {
+    if (!confirmTarget || busy) {
+      return;
+    }
+    setBusy(true);
+    try {
+      if (confirmTarget.mode === "remove") {
+        await mediaApi.remove(confirmTarget.item.id);
+      } else {
+        await mediaApi.trash(confirmTarget.item.id);
+      }
+      setConfirmTarget(null);
+      bump();
+      toast.success(
+        confirmTarget.mode === "remove" ? "已从库中移除" : "已移入系统回收站",
+      );
+    } catch {
+      // 错误提示已由 api 层统一处理。
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  /** 进播放页前先校验副本：缺失则标红并留在列表。 */
+  async function openPlayer(item: MediaRow) {
+    if (item.missing) {
+      toast.error("素材副本已缺失，请点「重新导入」恢复");
+      return;
+    }
+    try {
+      const intact = await mediaApi.check(item.id);
+      if (!intact) {
+        setItems((prev) =>
+          prev.map((row) => (row.id === item.id ? { ...row, missing: true } : row)),
+        );
+        toast.error("素材副本已缺失，请点「重新导入」恢复");
+        return;
+      }
+    } catch {
+      return;
+    }
+    navigate({ page: "player", id: item.id });
+  }
+
+  /** 重新导入：按原文件名与大小匹配，恢复 media/ 内的副本。 */
+  async function pickReimport(item: MediaRow) {
+    setMenu(null);
+    if (reimporting) {
+      return;
+    }
+    try {
+      const extension = item.fileName.split(".").pop() ?? "*";
+      const picked = await open({
+        multiple: false,
+        title: `重新导入《${item.title}》`,
+        filters: [
+          { name: "原始文件", extensions: [extension] },
+          { name: "所有文件", extensions: ["*"] },
+        ],
+      });
+      if (typeof picked !== "string") {
+        return;
+      }
+      setReimporting(item.id);
+      await mediaApi.reimport(item.id, picked);
+      bump();
+      toast.success("副本已恢复");
+    } catch {
+      // 「与记录不匹配」等提示已由 api 层统一弹出。
+    } finally {
+      setReimporting(null);
+    }
+  }
 
   async function pickFiles() {
     try {
@@ -200,17 +549,33 @@ export function LibraryPage({ view }: LibraryPageProps) {
     }
   }
 
+  const countText =
+    visible.length === items.length
+      ? `共 ${items.length} 个素材`
+      : `共 ${items.length} 个素材 · 显示 ${visible.length} 个`;
+
+  const isEmptyLibrary = items.length === 0;
+
   return (
-    <div className="page">
+    <div className="page page--table">
       <div className="content-head">
         <div>
           <h1>{copy.title}</h1>
           <div className="sub">
-            {items.length} 个素材 · {copy.sub}
+            {countText} · {copy.sub}
           </div>
         </div>
 
         <div className="head-actions">
+          <div className="search">
+            <Search size={14} />
+            <input
+              value={query}
+              onChange={(event) => setQuery(event.target.value)}
+              placeholder="搜索标题或文件名…"
+              aria-label="搜索标题或文件名"
+            />
+          </div>
           <Button
             variant="secondary"
             icon={<Upload size={14} />}
@@ -230,14 +595,53 @@ export function LibraryPage({ view }: LibraryPageProps) {
         </div>
       </div>
 
+      <div className="toolbar">
+        <div className="chips" role="group" aria-label="素材筛选">
+          {FILTERS.map((item) => (
+            <button
+              key={item.key}
+              type="button"
+              className={isChipActive(item.key) ? "on" : ""}
+              aria-pressed={isChipActive(item.key)}
+              onClick={() => toggleChip(item.key)}
+            >
+              {item.label}
+            </button>
+          ))}
+        </div>
+
+        <div className="spacer" />
+
+        <button
+          type="button"
+          className="sort"
+          onClick={cycleSort}
+          title="切换排序方式"
+        >
+          <ArrowDownWideNarrow size={13} />
+          <span>排序：</span>
+          <b>{SORTS.find((item) => item.key === sort)?.label}</b>
+        </button>
+      </div>
+
+      {!loading && visible.length > 0 && (
+        <div className="table-head">
+          <span>素材</span>
+          <span>时长</span>
+          <span>字幕</span>
+          <span>最近播放</span>
+          <span />
+        </div>
+      )}
+
       {loading && <div className="empty">正在读取素材库…</div>}
 
       {!loading && visible.length === 0 && (
         <div className="empty">
           <FolderOpen size={26} />
-          <div>{copy.empty}</div>
+          <div>{isEmptyLibrary ? copy.empty : "没有匹配的素材"}</div>
 
-          {import.meta.env.DEV && view === "all" && (
+          {import.meta.env.DEV && view === "all" && isEmptyLibrary && (
             <>
               <button
                 type="button"
@@ -259,59 +663,246 @@ export function LibraryPage({ view }: LibraryPageProps) {
       )}
 
       {!loading && visible.length > 0 && (
-        <div className="media-list">
-          {visible.map((item) => (
+        <div className="table-wrap" ref={scrollRef}>
+          <div
+            className="table-body"
+            style={{ height: virtualizer.getTotalSize() }}
+          >
+            {virtualizer.getVirtualItems().map((virtualRow) => {
+              const item = visible[virtualRow.index];
+              return (
+                <div
+                  key={item.id}
+                  className={`table-row${item.missing ? " missing" : ""}`}
+                  style={{ transform: `translateY(${virtualRow.start}px)` }}
+                  role="button"
+                  tabIndex={0}
+                  onClick={() => void openPlayer(item)}
+                  onKeyDown={(event) => {
+                    if (event.key === "Enter" || event.key === " ") {
+                      event.preventDefault();
+                      void openPlayer(item);
+                    }
+                  }}
+                >
+                  <div className="cell-title">
+                    <div className={`thumb ${item.type}`}>
+                      {item.type === "video" ? (
+                        <Play size={14} />
+                      ) : (
+                        <span className="thumb-note">♪</span>
+                      )}
+                    </div>
+                    <div className="cell-main">
+                      <div className="cell-name" title={item.fileName}>
+                        {item.title}
+                      </div>
+                      <div
+                        className="cell-file"
+                        title={
+                          item.width && item.height
+                            ? `${item.width}×${item.height}`
+                            : item.fileName
+                        }
+                      >
+                        {item.fileName}
+                        {item.width && item.height
+                          ? ` · ${item.width}×${item.height}`
+                          : ""}
+                      </div>
+                      <div className="cell-tags">
+                        {item.missing && <Tag variant="err">文件缺失</Tag>}
+                        {item.subtitleId ? (
+                          <Tag variant="ok">
+                            {item.subtitleLineCount
+                              ? `${item.subtitleLineCount} 句字幕`
+                              : "已配字幕"}
+                          </Tag>
+                        ) : (
+                          <Tag variant="warn">无字幕</Tag>
+                        )}
+                        {item.metaFailed && (
+                          <Tag variant="warn">元信息读取失败</Tag>
+                        )}
+                      </div>
+                    </div>
+                  </div>
+
+                  <div className="cell num">{formatDuration(item.durationMs)}</div>
+
+                  <div className="cell">
+                    <span className="status">
+                      <i
+                        className={`dot ${
+                          item.missing
+                            ? "err"
+                            : item.subtitleId
+                              ? "ok"
+                              : "idle"
+                        }`}
+                      />
+                      {item.missing
+                        ? "不可用"
+                        : item.subtitleId
+                          ? "已配字幕"
+                          : "待配字幕"}
+                    </span>
+                  </div>
+
+                  <div className="cell dim">
+                    {formatLastPlayed(item.lastPlayedAt)}
+                  </div>
+
+                  <div className="actions">
+                    {item.missing ? (
+                      <button
+                        type="button"
+                        title="重新导入原始文件"
+                        disabled={reimporting === item.id}
+                        onClick={(event) => {
+                          event.stopPropagation();
+                          void pickReimport(item);
+                        }}
+                      >
+                        <RotateCcw size={13} />
+                      </button>
+                    ) : (
+                      <button
+                        type="button"
+                        title="开始精听"
+                        onClick={(event) => {
+                          event.stopPropagation();
+                          void openPlayer(item);
+                        }}
+                      >
+                        <Play size={13} />
+                      </button>
+                    )}
+                    <button
+                      type="button"
+                      title="更多操作"
+                      onClick={(event) => {
+                        event.stopPropagation();
+                        const rect = event.currentTarget.getBoundingClientRect();
+                        setMenu({
+                          id: item.id,
+                          x: rect.right - 140,
+                          y: rect.bottom + 4,
+                        });
+                      }}
+                    >
+                      <MoreHorizontal size={13} />
+                    </button>
+                  </div>
+                </div>
+              );
+            })}
+          </div>
+        </div>
+      )}
+
+      {menu &&
+        (() => {
+          const item = items.find((entry) => entry.id === menu.id);
+          if (!item) {
+            return null;
+          }
+          return (
             <div
-              key={item.id}
-              className="media-row"
-              role="button"
-              tabIndex={0}
-              onClick={() => navigate({ page: "player", id: item.id })}
+              className="row-menu"
+              style={{ left: menu.x, top: menu.y }}
+              onMouseDown={(event) => event.stopPropagation()}
+            >
+              <button type="button" onClick={() => openRename(item)}>
+                重命名
+              </button>
+              {item.missing && (
+                <button type="button" onClick={() => void pickReimport(item)}>
+                  重新导入…
+                </button>
+              )}
+              <button
+                type="button"
+                onClick={() => {
+                  setConfirmTarget({ item, mode: "remove" });
+                  setMenu(null);
+                }}
+              >
+                从库中移除
+              </button>
+              <button
+                type="button"
+                className="danger"
+                onClick={() => {
+                  setConfirmTarget({ item, mode: "trash" });
+                  setMenu(null);
+                }}
+              >
+                删除文件
+              </button>
+            </div>
+          );
+        })()}
+
+      <ConfirmDialog
+        open={confirmTarget != null}
+        title={confirmTarget?.mode === "trash" ? "删除文件" : "从库中移除"}
+        description={
+          confirmTarget
+            ? confirmTarget.mode === "trash"
+              ? `会把《${confirmTarget.item.title}》的副本移入系统回收站，并从库中移除记录。不会影响你原来的下载文件。`
+              : `将从库中移除《${confirmTarget.item.title}》，删除应用内的副本与字幕绑定，释放约 ${formatSize(confirmTarget.item.size)}。不会影响你原来的下载文件。`
+            : undefined
+        }
+        confirmText={confirmTarget?.mode === "trash" ? "移入回收站" : "确认移除"}
+        tone="danger"
+        onConfirm={() => void submitConfirm()}
+        onCancel={() => setConfirmTarget(null)}
+      />
+
+      {renameTarget && (
+        <div
+          className="ui-dialog-overlay"
+          onMouseDown={(event) => {
+            if (event.target === event.currentTarget) {
+              setRenameTarget(null);
+            }
+          }}
+        >
+          <div className="ui-dialog" role="dialog" aria-modal="true">
+            <h2 className="ui-dialog-title">重命名</h2>
+            <p className="ui-dialog-desc">
+              只修改库内标题，原文件名保持不变。
+            </p>
+            <input
+              className="ui-input"
+              value={renameValue}
+              maxLength={120}
+              autoFocus
+              onChange={(event) => setRenameValue(event.target.value)}
               onKeyDown={(event) => {
-                if (event.key === "Enter" || event.key === " ") {
+                if (event.key === "Enter") {
                   event.preventDefault();
-                  navigate({ page: "player", id: item.id });
+                  void submitRename();
+                }
+                if (event.key === "Escape") {
+                  setRenameTarget(null);
                 }
               }}
-            >
-              <div className={`media-icon ${item.type}`}>
-                {item.type === "video" ? <Video size={15} /> : <Music size={15} />}
-              </div>
-
-              <div className="media-main">
-                <div className="media-title" title={item.fileName}>
-                  {item.title}
-                </div>
-                <div
-                  className="media-file"
-                  title={
-                    item.width && item.height
-                      ? `${item.width}×${item.height}`
-                      : undefined
-                  }
-                >
-                  {item.fileName}
-                  {item.width && item.height
-                    ? ` · ${item.width}×${item.height}`
-                    : ""}
-                </div>
-              </div>
-
-              <Tag variant={item.subtitleId ? "ok" : "neutral"}>
-                {item.subtitleId
-                  ? item.subtitleLineCount
-                    ? `已配对 · ${item.subtitleLineCount} 句`
-                    : "已配对"
-                  : "无字幕"}
-              </Tag>
-
-              {item.metaFailed && <Tag variant="warn">元信息读取失败</Tag>}
-
-              <span className="media-duration">
-                {formatDuration(item.durationMs)}
-              </span>
+            />
+            <div className="ui-dialog-actions">
+              <Button variant="ghost" onClick={() => setRenameTarget(null)}>
+                取消
+              </Button>
+              <Button
+                variant="primary"
+                disabled={busy}
+                onClick={() => void submitRename()}
+              >
+                保存
+              </Button>
             </div>
-          ))}
+          </div>
         </div>
       )}
     </div>

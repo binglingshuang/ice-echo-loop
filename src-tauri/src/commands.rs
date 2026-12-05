@@ -6,7 +6,11 @@ use crate::error::AppError;
 use crate::models::{AppPaths, MediaCounts, MediaRow, SubtitleRow};
 use rusqlite::{Connection, OptionalExtension};
 use std::collections::HashMap;
+use std::fs::{self, File};
+use std::io::{Read, Write};
+use std::path::{Path, PathBuf};
 use tauri::State;
+use xxhash_rust::xxh3::Xxh3;
 
 fn with_conn<T>(
     db: &Db,
@@ -54,6 +58,8 @@ const MEDIA_SELECT: &str = "SELECT m.id, m.title, m.file_name, m.path, m.source_
 #[tauri::command]
 pub fn media_list(db: State<'_, Db>) -> Result<Vec<MediaRow>, AppError> {
     with_conn(&db, |conn| {
+        // 每次读列表前校验一次副本，删除或篡改副本后刷新即可看到「文件缺失」。
+        refresh_missing(conn, &db.root)?;
         let mut stmt = conn.prepare(&format!("{MEDIA_SELECT} ORDER BY m.added_at DESC"))?;
         let rows = stmt
             .query_map([], map_media)?
@@ -95,7 +101,7 @@ pub fn media_set_meta(
 
 #[tauri::command]
 pub fn media_counts(db: State<'_, Db>) -> Result<MediaCounts, AppError> {
-    with_conn(&db, |conn| {
+    let mut counts = with_conn(&db, |conn| {
         let counts = conn.query_row(
             "SELECT COUNT(*), \
                     COUNT(CASE WHEN last_played_at IS NOT NULL THEN 1 END), \
@@ -114,6 +120,353 @@ pub fn media_counts(db: State<'_, Db>) -> Result<MediaCounts, AppError> {
             },
         )?;
         Ok(counts)
+    })?;
+
+    // 占用按 `media/` 目录实际大小统计（含字幕副本），读不到目录时退回库内合计。
+    if let Some(actual) = dir_bytes(&db.media_dir()) {
+        counts.bytes = actual;
+    }
+    Ok(counts)
+}
+
+/// 目录内所有文件的实际字节数；目录不存在或读取失败返回 `None`。
+fn dir_bytes(dir: &Path) -> Option<i64> {
+    let mut total: i64 = 0;
+    for entry in fs::read_dir(dir).ok()? {
+        let entry = entry.ok()?;
+        if let Ok(meta) = entry.metadata() {
+            if meta.is_file() {
+                total += meta.len() as i64;
+            }
+        }
+    }
+    Some(total)
+}
+
+#[tauri::command]
+pub fn media_rename(db: State<'_, Db>, id: String, title: String) -> Result<(), AppError> {
+    let title = title.trim().to_string();
+    if title.is_empty() {
+        return Err(AppError::invalid("标题不能为空"));
+    }
+    if title.chars().count() > 120 {
+        return Err(AppError::invalid("标题最多 120 个字"));
+    }
+    with_conn(&db, |conn| {
+        let changed = conn.execute(
+            "UPDATE media SET title = ?2 WHERE id = ?1",
+            rusqlite::params![id, title],
+        )?;
+        if changed == 0 {
+            return Err(AppError::not_found("素材不存在"));
+        }
+        Ok(())
+    })
+}
+
+fn media_relative_paths(
+    conn: &Connection,
+    id: &str,
+) -> Result<(String, Vec<String>), AppError> {
+    let media_path: String = conn
+        .query_row("SELECT path FROM media WHERE id = ?1", [id], |row| {
+            row.get(0)
+        })
+        .optional()?
+        .ok_or_else(|| AppError::not_found("素材不存在"))?;
+
+    let mut stmt = conn.prepare("SELECT path FROM subtitle WHERE media_id = ?1")?;
+    let subtitles = stmt
+        .query_map([id], |row| row.get::<_, String>(0))?
+        .collect::<rusqlite::Result<Vec<_>>>()?;
+
+    Ok((media_path, subtitles))
+}
+
+/// 删除素材记录及其副本。`use_trash` 为 true 时把副本移入系统回收站，
+/// 否则直接删除。数据库记录一律删除，cue 由外键级联清理。
+fn delete_media_record(db: &Db, id: &str, use_trash: bool) -> Result<(), AppError> {
+    let guard = db
+        .conn
+        .lock()
+        .map_err(|_| AppError::new("db_locked", "数据库连接不可用"))?;
+
+    let (media_path, subtitle_paths) = media_relative_paths(&guard, id)?;
+    let mut targets = vec![media_path];
+    targets.extend(subtitle_paths);
+
+    for relative in &targets {
+        let absolute = db.root.join(relative);
+        if !absolute.exists() {
+            continue;
+        }
+        if use_trash {
+            trash::delete(&absolute).map_err(|error| {
+                eprintln!("[trash] {error}");
+                AppError::new("trash_error", "移入回收站失败")
+            })?;
+        } else if let Err(error) = fs::remove_file(&absolute) {
+            if error.kind() != std::io::ErrorKind::NotFound {
+                return Err(error.into());
+            }
+        }
+    }
+
+    guard.execute("DELETE FROM media WHERE id = ?1", [id])?;
+    Ok(())
+}
+
+#[tauri::command]
+pub fn media_remove(db: State<'_, Db>, id: String) -> Result<(), AppError> {
+    delete_media_record(&db, &id, false)
+}
+
+#[tauri::command]
+pub fn media_trash(db: State<'_, Db>, id: String) -> Result<(), AppError> {
+    delete_media_record(&db, &id, true)
+}
+
+// ---------- 副本缺失检测与重新导入 ----------
+
+const COPY_CHUNK: usize = 1024 * 1024;
+
+fn human_size(bytes: i64) -> String {
+    const GB: f64 = 1024.0 * 1024.0 * 1024.0;
+    const MB: f64 = 1024.0 * 1024.0;
+    let value = bytes.max(0) as f64;
+    if value >= GB {
+        format!("{:.1} GB", value / GB)
+    } else if value >= MB {
+        format!("{:.1} MB", value / MB)
+    } else {
+        format!("{:.0} KB", (value / 1024.0).max(1.0))
+    }
+}
+
+/// 副本存在且大小与库内记录一致，才算完好。
+fn copy_intact(root: &Path, relative: &str, size: i64) -> bool {
+    match fs::metadata(root.join(relative)) {
+        Ok(meta) => meta.is_file() && meta.len() == size.max(0) as u64,
+        Err(_) => false,
+    }
+}
+
+/// 全库刷新 `missing` 标记：只写发生变化的行，返回被标记缺失的素材数。
+pub fn refresh_missing(conn: &Connection, root: &Path) -> Result<usize, AppError> {
+    let rows: Vec<(String, String, i64, i64)> = {
+        let mut stmt = conn.prepare("SELECT id, path, size, missing FROM media")?;
+        let rows = stmt
+            .query_map([], |row| {
+                Ok((
+                    row.get::<_, String>(0)?,
+                    row.get::<_, String>(1)?,
+                    row.get::<_, i64>(2)?,
+                    row.get::<_, i64>(3)?,
+                ))
+            })?
+            .collect::<rusqlite::Result<Vec<_>>>()?;
+        rows
+    };
+
+    let mut missing_count = 0;
+    for (id, path, size, missing) in rows {
+        let intact = copy_intact(root, &path, size);
+        if !intact {
+            missing_count += 1;
+        }
+        let flag = i64::from(!intact);
+        if flag != missing {
+            conn.execute(
+                "UPDATE media SET missing = ?2 WHERE id = ?1",
+                rusqlite::params![id, flag],
+            )?;
+        }
+    }
+    Ok(missing_count)
+}
+
+/// 把来源文件复制回 `media/` 内的原相对路径。写入前校验文件名与大小，
+/// 复制过程中重新计算哈希，与库内记录不一致时拒绝替换并清理临时文件。
+fn reimport_file(
+    root: &Path,
+    relative: &str,
+    file_name: &str,
+    size: i64,
+    hash: Option<&str>,
+    source: &Path,
+) -> Result<(), AppError> {
+    let metadata = fs::metadata(source).map_err(|_| AppError::invalid("无法读取所选文件"))?;
+    if !metadata.is_file() {
+        return Err(AppError::invalid("请选择一个素材文件"));
+    }
+
+    let source_name = source
+        .file_name()
+        .map(|value| value.to_string_lossy().to_string())
+        .unwrap_or_default();
+    if !source_name.eq_ignore_ascii_case(file_name) {
+        return Err(AppError::invalid(format!(
+            "与记录不匹配：原文件名是「{file_name}」"
+        )));
+    }
+
+    if metadata.len() as i64 != size {
+        return Err(AppError::invalid(format!(
+            "与记录不匹配：原文件大小为 {}，当前为 {}",
+            human_size(size),
+            human_size(metadata.len() as i64)
+        )));
+    }
+
+    let dest = root.join(relative);
+    if let Some(parent) = dest.parent() {
+        fs::create_dir_all(parent)?;
+    }
+    let temp: PathBuf = dest.with_file_name(format!(
+        "{}.reimport",
+        dest.file_name()
+            .map(|value| value.to_string_lossy().to_string())
+            .unwrap_or_else(|| "copy".to_string())
+    ));
+
+    let result = (|| -> Result<String, AppError> {
+        let mut input = File::open(source)
+            .map_err(|_| AppError::new("io_error", "没有读取所选文件的权限"))?;
+        let mut output = File::create(&temp).map_err(|_| {
+            AppError::new("io_error", "无法在应用目录写入副本，请检查磁盘空间")
+        })?;
+        let mut hasher = Xxh3::new();
+        let mut buffer = vec![0u8; COPY_CHUNK];
+
+        loop {
+            let read = input
+                .read(&mut buffer)
+                .map_err(|_| AppError::new("io_error", "读取所选文件失败"))?;
+            if read == 0 {
+                break;
+            }
+            hasher.update(&buffer[..read]);
+            output.write_all(&buffer[..read]).map_err(|_| {
+                AppError::new("io_error", "写入副本失败，请检查磁盘空间")
+            })?;
+        }
+
+        output.flush()?;
+        drop(output);
+        Ok(format!("{:016x}", hasher.digest()))
+    })();
+
+    let digest = match result {
+        Ok(digest) => digest,
+        Err(error) => {
+            let _ = fs::remove_file(&temp);
+            return Err(error);
+        }
+    };
+
+    if let Some(expected) = hash {
+        if !expected.is_empty() && !expected.eq_ignore_ascii_case(&digest) {
+            let _ = fs::remove_file(&temp);
+            return Err(AppError::invalid(
+                "与记录不匹配：文件内容与原素材不同",
+            ));
+        }
+    }
+
+    if dest.exists() {
+        fs::remove_file(&dest)?;
+    }
+    fs::rename(&temp, &dest).map_err(|error| {
+        eprintln!("[reimport] {error}");
+        let _ = fs::remove_file(&temp);
+        AppError::new("io_error", "替换副本失败，请检查文件是否被占用")
+    })?;
+
+    Ok(())
+}
+
+/// 单个素材副本校验，同时刷新 `missing` 标记。返回 `true` 表示副本完好。
+#[tauri::command]
+pub fn media_check(db: State<'_, Db>, id: String) -> Result<bool, AppError> {
+    with_conn(&db, |conn| {
+        let (path, size): (String, i64) = conn
+            .query_row("SELECT path, size FROM media WHERE id = ?1", [&id], |row| {
+                Ok((row.get(0)?, row.get(1)?))
+            })
+            .optional()?
+            .ok_or_else(|| AppError::not_found("素材不存在"))?;
+
+        let intact = copy_intact(&db.root, &path, size);
+        conn.execute(
+            "UPDATE media SET missing = ?2 WHERE id = ?1",
+            rusqlite::params![id, i64::from(!intact)],
+        )?;
+        Ok(intact)
+    })
+}
+
+/// 用用户重新选择的原始文件恢复副本：文件名与大小必须与记录一致，
+/// 内容哈希也需吻合；成功后清除 `missing` 并允许重新读取元信息。
+#[tauri::command]
+pub fn media_reimport(db: State<'_, Db>, id: String, source: String) -> Result<(), AppError> {
+    let root = db.root.clone();
+
+    let (relative, file_name, size, hash): (String, String, i64, Option<String>) =
+        with_conn(&db, |conn| {
+            conn.query_row(
+                "SELECT path, file_name, size, hash FROM media WHERE id = ?1",
+                [&id],
+                |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?, row.get(3)?)),
+            )
+            .optional()?
+            .ok_or_else(|| AppError::not_found("素材不存在"))
+        })?;
+
+    let source_path = PathBuf::from(&source);
+    reimport_file(
+        &root,
+        &relative,
+        &file_name,
+        size,
+        hash.as_deref(),
+        &source_path,
+    )?;
+
+    // 字幕副本若也丢失，同目录同名的原字幕一并补回。
+    let subtitles: Vec<(String, String)> = with_conn(&db, |conn| {
+        let mut stmt = conn.prepare("SELECT path, format FROM subtitle WHERE media_id = ?1")?;
+        let rows = stmt
+            .query_map([&id], |row| {
+                Ok((row.get::<_, String>(0)?, row.get::<_, String>(1)?))
+            })?
+            .collect::<rusqlite::Result<Vec<_>>>()?;
+        Ok(rows)
+    })?;
+
+    let stem = source_path
+        .file_stem()
+        .map(|value| value.to_string_lossy().to_string())
+        .unwrap_or_default();
+    for (sub_relative, format) in subtitles {
+        let sub_dest = root.join(&sub_relative);
+        if sub_dest.exists() {
+            continue;
+        }
+        let candidate = source_path.with_file_name(format!("{stem}.{format}"));
+        if candidate.is_file() {
+            if let Some(parent) = sub_dest.parent() {
+                let _ = fs::create_dir_all(parent);
+            }
+            let _ = fs::copy(&candidate, &sub_dest);
+        }
+    }
+
+    with_conn(&db, |conn| {
+        conn.execute(
+            "UPDATE media SET missing = 0, meta_failed = 0, source_path = ?2 WHERE id = ?1",
+            rusqlite::params![id, source],
+        )?;
+        Ok(())
     })
 }
 
@@ -185,4 +538,166 @@ pub fn fs_app_paths(db: State<'_, Db>) -> Result<AppPaths, AppError> {
         media_dir: db.media_dir().display().to_string(),
         cache_dir: db.root.join("cache").display().to_string(),
     })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use uuid::Uuid;
+    use xxhash_rust::xxh3::xxh3_64;
+
+    fn temp_dir(tag: &str) -> PathBuf {
+        let dir = std::env::temp_dir().join(format!("echoloop-cmd-{tag}-{}", Uuid::new_v4()));
+        fs::create_dir_all(&dir).unwrap();
+        dir
+    }
+
+    fn digest(bytes: &[u8]) -> String {
+        format!("{:016x}", xxh3_64(bytes))
+    }
+
+    #[test]
+    fn reimport_restores_copy() {
+        let root = temp_dir("reimport-root");
+        let source_dir = temp_dir("reimport-source");
+        fs::create_dir_all(root.join("media")).unwrap();
+
+        let content = vec![9u8; 4096];
+        let source = source_dir.join("lesson01.mp4");
+        fs::write(&source, &content).unwrap();
+        let hash = digest(&content);
+        let relative = "media/copy.mp4";
+
+        reimport_file(
+            &root,
+            relative,
+            "lesson01.mp4",
+            content.len() as i64,
+            Some(&hash),
+            &source,
+        )
+        .unwrap();
+        assert!(root.join(relative).is_file());
+
+        // 副本被删掉后可原样恢复。
+        fs::remove_file(root.join(relative)).unwrap();
+        reimport_file(
+            &root,
+            relative,
+            "lesson01.mp4",
+            content.len() as i64,
+            Some(&hash),
+            &source,
+        )
+        .unwrap();
+        assert_eq!(fs::read(root.join(relative)).unwrap(), content);
+
+        drop(fs::remove_dir_all(&root));
+        drop(fs::remove_dir_all(&source_dir));
+    }
+
+    #[test]
+    fn reimport_rejects_name_size_and_hash_mismatch() {
+        let root = temp_dir("reject-root");
+        fs::create_dir_all(root.join("media")).unwrap();
+        let source_dir = temp_dir("reject-source");
+        let relative = "media/copy.mp4";
+        let content = vec![3u8; 2048];
+        let hash = digest(&content);
+
+        // 文件名不同
+        let renamed = source_dir.join("lesson02.mp4");
+        fs::write(&renamed, &content).unwrap();
+        let error = reimport_file(
+            &root,
+            relative,
+            "lesson01.mp4",
+            content.len() as i64,
+            Some(&hash),
+            &renamed,
+        )
+        .unwrap_err();
+        assert!(error.message.contains("原文件名"));
+
+        // 同名但大小差很多
+        let big_dir = temp_dir("reject-big");
+        let big = big_dir.join("lesson01.mp4");
+        fs::write(&big, vec![1u8; 200_000]).unwrap();
+        let error = reimport_file(
+            &root,
+            relative,
+            "lesson01.mp4",
+            content.len() as i64,
+            Some(&hash),
+            &big,
+        )
+        .unwrap_err();
+        assert!(error.message.contains("原文件大小"));
+
+        // 同名同大小但内容不同
+        let other_dir = temp_dir("reject-other");
+        let other = other_dir.join("lesson01.mp4");
+        fs::write(&other, vec![4u8; 2048]).unwrap();
+        let error = reimport_file(
+            &root,
+            relative,
+            "lesson01.mp4",
+            content.len() as i64,
+            Some(&hash),
+            &other,
+        )
+        .unwrap_err();
+        assert!(error.message.contains("文件内容"));
+
+        // 三种情况都不应留下副本或临时文件。
+        assert!(!root.join(relative).exists());
+        let leftovers: Vec<String> = fs::read_dir(root.join("media"))
+            .unwrap()
+            .map(|entry| entry.unwrap().file_name().to_string_lossy().to_string())
+            .collect();
+        assert!(leftovers.is_empty(), "残留文件：{leftovers:?}");
+
+        for dir in [&root, &source_dir, &big_dir, &other_dir] {
+            drop(fs::remove_dir_all(dir));
+        }
+    }
+
+    #[test]
+    fn refresh_missing_flags_deleted_and_truncated_copies() {
+        let root = temp_dir("missing-root");
+        fs::create_dir_all(root.join("media")).unwrap();
+        let conn = db::open(&root.join("echoloop.db")).unwrap();
+
+        fs::write(root.join("media/a.mp4"), vec![1u8; 1024]).unwrap();
+        conn.execute(
+            "INSERT INTO media (id, title, file_name, path, type, size, added_at) \
+             VALUES ('a', 'a', 'a.mp4', 'media/a.mp4', 'video', 1024, 0)",
+            [],
+        )
+        .unwrap();
+        conn.execute(
+            "INSERT INTO media (id, title, file_name, path, type, size, added_at) \
+             VALUES ('b', 'b', 'b.mp3', 'media/b.mp3', 'audio', 2048, 0)",
+            [],
+        )
+        .unwrap();
+
+        assert_eq!(refresh_missing(&conn, &root).unwrap(), 1);
+        let missing_a: i64 = conn
+            .query_row("SELECT missing FROM media WHERE id = 'a'", [], |row| row.get(0))
+            .unwrap();
+        let missing_b: i64 = conn
+            .query_row("SELECT missing FROM media WHERE id = 'b'", [], |row| row.get(0))
+            .unwrap();
+        assert_eq!((missing_a, missing_b), (0, 1));
+
+        // 大小与记录不符也算缺失。
+        fs::write(root.join("media/b.mp3"), vec![0u8; 10]).unwrap();
+        assert_eq!(refresh_missing(&conn, &root).unwrap(), 1);
+        fs::write(root.join("media/b.mp3"), vec![0u8; 2048]).unwrap();
+        assert_eq!(refresh_missing(&conn, &root).unwrap(), 0);
+
+        drop(conn);
+        drop(fs::remove_dir_all(&root));
+    }
 }

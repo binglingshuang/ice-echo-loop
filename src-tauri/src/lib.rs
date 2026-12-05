@@ -14,6 +14,12 @@ pub fn run() {
         .plugin(tauri_plugin_fs::init())
         .setup(|app| {
             let db = db::init(app.handle())?;
+            // 启动时先做一次副本校验，缺失的素材在首屏就是红标。
+            if let Ok(guard) = db.conn.lock() {
+                if let Err(error) = commands::refresh_missing(&guard, &db.root) {
+                    eprintln!("[startup] 副本校验失败：{error}");
+                }
+            }
             app.manage(db);
             app.manage(import::ImportState::default());
             Ok(())
@@ -23,6 +29,11 @@ pub fn run() {
             commands::media_get,
             commands::media_set_meta,
             commands::media_counts,
+            commands::media_rename,
+            commands::media_remove,
+            commands::media_trash,
+            commands::media_check,
+            commands::media_reimport,
             commands::subtitle_get_by_media,
             commands::pref_all,
             commands::pref_set,

@@ -3,6 +3,7 @@ import { useRoute, type Route } from "./app/router";
 import { Sidebar } from "./components/Sidebar";
 import { TitleBar } from "./components/TitleBar";
 import { ToastHost } from "./components/ToastHost";
+import { DropOverlay } from "./components/DropOverlay";
 import { ImportProgressDialog } from "./components/ImportProgressDialog";
 import { DevComponentsPage } from "./pages/DevComponentsPage";
 import { LibraryPage } from "./pages/LibraryPage";
@@ -62,6 +63,7 @@ function App() {
 
       <ToastHost />
       <ImportProgressDialog />
+      <DropOverlay />
     </div>
   );
 }

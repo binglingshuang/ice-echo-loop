@@ -1,17 +1,12 @@
-import { convertFileSrc } from "@tauri-apps/api/core";
-import { appDataDir, join } from "@tauri-apps/api/path";
+import { resolveMediaSrc } from "./mediaSrc";
+
+export { resolveMediaSrc };
 
 export interface MetaProbeResult {
   durationMs: number | null;
   width: number | null;
   height: number | null;
   failed: boolean;
-}
-
-/** 把库内相对路径（media/xxx.mp4）转成播放器可用的 asset URL。 */
-export async function resolveMediaSrc(relativePath: string): Promise<string> {
-  const root = await appDataDir();
-  return convertFileSrc(await join(root, relativePath));
 }
 
 /**

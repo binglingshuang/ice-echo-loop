@@ -14,4 +14,13 @@ export const mediaApi = {
   counts: () => call<MediaCounts>("media_counts"),
   setMeta: (id: string, meta: MediaMetaInput) =>
     call<void>("media_set_meta", { id, ...meta }),
+  rename: (id: string, title: string) =>
+    call<void>("media_rename", { id, title }),
+  remove: (id: string) => call<void>("media_remove", { id }),
+  trash: (id: string) => call<void>("media_trash", { id }),
+  /** 进入播放页前校验副本，返回 true 表示可用。 */
+  check: (id: string) => call<boolean>("media_check", { id }),
+  /** 用重新选择的原始文件恢复副本（文件名、大小、内容需与记录一致）。 */
+  reimport: (id: string, source: string) =>
+    call<void>("media_reimport", { id, source }),
 };

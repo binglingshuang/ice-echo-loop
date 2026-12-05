@@ -19,6 +19,8 @@ interface ImportStore {
   handleProgress: (progress: ImportProgress) => void;
   handleDone: (summary: ImportSummary) => void;
   dismissSummary: () => void;
+  /** 素材被重命名、移除或删除后调用，通知库页与侧栏刷新。 */
+  bump: () => void;
 }
 
 export const useImportStore = create<ImportStore>((set, get) => ({
@@ -127,6 +129,10 @@ export const useImportStore = create<ImportStore>((set, get) => ({
 
   dismissSummary: () => {
     set({ summary: null });
+  },
+
+  bump: () => {
+    set((state) => ({ version: state.version + 1 }));
   },
 }));
 
