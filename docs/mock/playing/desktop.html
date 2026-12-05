@@ -75,12 +75,7 @@
           color:var(--text-2);font-size:12px;transition:.15s}
   .tb-btn:hover{background:rgba(255,255,255,.07);color:var(--text)}
   .tb-btn svg{width:14px;height:14px}
-  .tb-seg{display:flex;padding:3px;gap:2px;border-radius:9px;background:rgba(255,255,255,.04);
-          border:1px solid var(--line-soft)}
-  .tb-seg button{display:flex;align-items:center;gap:5px;height:22px;padding:0 9px;border-radius:6px;
-                 font-size:11.5px;color:var(--muted);transition:.15s}
-  .tb-seg button svg{width:12px;height:12px}
-  .tb-seg button.on{background:rgba(255,255,255,.09);color:var(--text);box-shadow:0 1px 2px rgba(0,0,0,.35)}
+  #backLib{-webkit-app-region:no-drag}
   .win-controls{display:flex;margin-left:6px}
   .win-controls button{width:36px;height:32px;display:grid;place-items:center;color:var(--muted);transition:.12s}
   .win-controls button:hover{background:rgba(255,255,255,.07);color:var(--text)}
@@ -235,10 +230,39 @@
   .toggle.on svg{color:#A5B4FC}
   .toggle .key{margin-left:2px;font-size:9px;color:var(--muted);border:1px solid var(--line);border-radius:4px;padding:0 3px}
 
-  .speed-group{display:flex;gap:2px;padding:3px;border-radius:9px;background:rgba(255,255,255,.03);border:1px solid var(--line-soft)}
-  .speed-group button{height:24px;min-width:44px;border-radius:6px;font-size:11.5px;color:var(--muted);transition:.15s}
-  .speed-group button:hover{color:var(--text)}
-  .speed-group button.on{background:rgba(255,255,255,.10);color:#fff;box-shadow:0 1px 3px rgba(0,0,0,.4)}
+  /* 弹出式控件（倍速 / 音量） */
+  .ctl-pop{position:relative;display:flex;align-items:center}
+  .ctl-trigger{display:flex;align-items:center;justify-content:center;gap:5px;height:30px;padding:0 10px;
+      border-radius:8px;border:1px solid var(--line-soft);background:rgba(255,255,255,.02);
+      color:var(--text-2);font-size:11.5px;transition:.15s}
+  .ctl-trigger:hover{background:rgba(255,255,255,.06);color:var(--text)}
+  .ctl-trigger.on{background:rgba(99,102,241,.14);border-color:rgba(99,102,241,.45);color:#C7C9FF}
+  .ctl-trigger svg{width:15px;height:15px}
+  .ctl-trigger .num{font-weight:600}
+
+  .popover{position:absolute;bottom:calc(100% + 10px);right:0;width:236px;z-index:30;
+      background:var(--elev);border:1px solid var(--line);border-radius:14px;padding:14px;
+      box-shadow:0 24px 48px -18px rgba(0,0,0,.9),0 1px 0 rgba(255,255,255,.05) inset;
+      display:none;flex-direction:column;gap:12px;animation:popIn .16s ease}
+  .popover.open{display:flex}
+  .popover.vol-pop{width:208px}
+  @keyframes popIn{from{opacity:0;transform:translateY(6px)}to{opacity:1;transform:translateY(0)}}
+  .pop-title{font-size:12px;color:var(--text-2);letter-spacing:.02em}
+  .pop-value{font-size:20px;font-weight:600;color:#F2F4FA;text-align:center;line-height:1.1}
+  .pop-row{display:flex;align-items:center;gap:10px}
+  .round-btn{flex:0 0 auto;width:30px;height:30px;border-radius:50%;display:grid;place-items:center;
+      color:var(--text-2);border:1px solid var(--line-soft);background:rgba(255,255,255,.03);transition:.15s}
+  .round-btn:hover{background:rgba(255,255,255,.08);color:var(--text)}
+  .round-btn svg{width:14px;height:14px}
+  .pop-row input[type=range]{-webkit-appearance:none;appearance:none;flex:1;height:4px;border-radius:99px;outline:none;
+      background:linear-gradient(90deg,rgba(255,255,255,.55) 50%,rgba(255,255,255,.12) 50%)}
+  .pop-row input[type=range]::-webkit-slider-thumb{-webkit-appearance:none;width:13px;height:13px;border-radius:50%;
+      background:#fff;box-shadow:0 1px 5px rgba(0,0,0,.6);cursor:pointer}
+  .pop-chips{display:flex;gap:6px;flex-wrap:wrap}
+  .pop-chips button{height:28px;flex:1 1 auto;border-radius:8px;font-size:11.5px;color:var(--text-2);
+      border:1px solid var(--line-soft);background:rgba(255,255,255,.03);transition:.15s;min-width:40px;padding:0 2px}
+  .pop-chips button:hover{color:var(--text);background:rgba(255,255,255,.07)}
+  .pop-chips button.on{background:rgba(99,102,241,.18);border-color:rgba(99,102,241,.5);color:#D6D8FF}
 
   .ab-group{display:flex;align-items:center;gap:4px}
   .ab-btn{height:28px;padding:0 9px;border-radius:7px;font-size:11.5px;color:var(--text-2);
@@ -249,12 +273,6 @@
   .ab-btn.clear:hover{color:#FCA5A5;border-color:rgba(248,113,113,.4)}
 
   .spacer{flex:1}
-  .volume{display:flex;align-items:center;gap:7px;color:var(--muted)}
-  .volume svg{width:15px;height:15px}
-  .volume input{-webkit-appearance:none;appearance:none;width:74px;height:3px;border-radius:99px;
-      background:linear-gradient(90deg,rgba(255,255,255,.55) 62%,rgba(255,255,255,.12) 62%);outline:none}
-  .volume input::-webkit-slider-thumb{-webkit-appearance:none;width:10px;height:10px;border-radius:50%;background:#fff;
-      box-shadow:0 1px 4px rgba(0,0,0,.6);cursor:pointer}
 
   /* ============ 字幕面板 ============ */
   .panel{display:flex;flex-direction:column;min-height:0;overflow:hidden}
@@ -331,15 +349,12 @@
 
   @media (max-width:1400px){
     .console{padding:14px 16px;gap:10px}
-    .speed-group button{min-width:38px}
     .toggle{padding:0 8px}
-    .volume{display:none}
   }
   @media (max-width:1180px){
     .workspace{grid-template-columns:1fr;grid-template-rows:auto 1fr;overflow-y:auto}
     .stage{max-height:none}
     .cue-list{max-height:46vh}
-    .volume{display:none}
   }
 </style>
 </head>
@@ -361,16 +376,12 @@
     </div>
 
     <div class="tb-right">
-      <button class="tb-btn" data-toast="原型演示：打开本地素材（不联网、不流式播放）">
-        <i data-lucide="folder-open"></i><span>打开文件</span>
-      </button>
       <button class="tb-btn" data-toast="原型演示：加载本地 .srt / .vtt 字幕">
         <i data-lucide="captions"></i><span>加载字幕</span>
       </button>
-      <div class="tb-seg" id="viewSeg">
-        <button class="on" data-view="video"><i data-lucide="video"></i><span>视频</span></button>
-        <button data-view="audio"><i data-lucide="audio-lines"></i><span>波形</span></button>
-      </div>
+      <button class="tb-btn" id="backLib" title="返回素材库">
+        <i data-lucide="arrow-left"></i><span>素材库</span>
+      </button>
       <div class="win-controls">
         <button data-toast="最小化（模拟）"><i data-lucide="minus"></i></button>
         <button data-toast="最大化（模拟）"><i data-lucide="square"></i></button>
@@ -466,11 +477,26 @@
 
           <div class="divider"></div>
 
-          <div class="speed-group" id="speedGroup">
-            <button data-speed="0.75">0.75x</button>
-            <button data-speed="0.85">0.85x</button>
-            <button data-speed="1" class="on">1.0x</button>
-            <button data-speed="1.25">1.25x</button>
+          <div class="ctl-pop" id="speedPop">
+            <button class="ctl-trigger" id="speedBtn" title="播放速度">
+              <span class="num" id="speedLabel">1.0x</span>
+            </button>
+            <div class="popover" id="speedPanel">
+              <div class="pop-title">播放速度</div>
+              <div class="pop-value num" id="speedValue">1.0x</div>
+              <div class="pop-row">
+                <button class="round-btn" id="speedMinus" title="减速"><i data-lucide="minus"></i></button>
+                <input type="range" min="0.5" max="2" step="0.05" value="1" id="speedSlider" />
+                <button class="round-btn" id="speedPlus" title="加速"><i data-lucide="plus"></i></button>
+              </div>
+              <div class="pop-chips" id="speedChips">
+                <button data-speed="0.8">0.8x</button>
+                <button data-speed="1" class="on">1.0x</button>
+                <button data-speed="1.25">1.25x</button>
+                <button data-speed="1.5">1.5x</button>
+                <button data-speed="2">2.0x</button>
+              </div>
+            </div>
           </div>
 
           <div class="ab-group">
@@ -481,9 +507,20 @@
 
           <div class="spacer"></div>
 
-          <div class="volume">
-            <i data-lucide="volume-2"></i>
-            <input type="range" min="0" max="100" value="62" id="vol" />
+          <div class="ctl-pop" id="volPop">
+            <button class="ctl-trigger" id="volBtn" title="音量">
+              <i data-lucide="volume-2" class="vol-i vol-high"></i>
+              <i data-lucide="volume-1" class="vol-i vol-mid" style="display:none"></i>
+              <i data-lucide="volume-x" class="vol-i vol-low" style="display:none"></i>
+            </button>
+            <div class="popover vol-pop" id="volPanel">
+              <div class="pop-title">音量</div>
+              <div class="pop-row">
+                <button class="round-btn" id="volMute" title="静音 / 取消静音"><i data-lucide="volume-x"></i></button>
+                <input type="range" min="0" max="100" value="62" id="vol" />
+                <span class="pop-value num" id="volValue" style="font-size:13px;min-width:38px">62%</span>
+              </div>
+            </div>
           </div>
         </div>
       </section>
@@ -691,14 +728,74 @@ $('#autoPause').addEventListener('click', () => {
   toast(state.autoPause ? '句末自动暂停已开启（跟读模式）' : '句末自动暂停已关闭');
 });
 
+/* ===== 弹出窗体通用：倍速 / 音量 ===== */
+const popRefs = {
+  speed: { btn: $('#speedBtn'), panel: $('#speedPanel') },
+  vol:   { btn: $('#volBtn'),   panel: $('#volPanel') }
+};
+function closePops(except){
+  Object.keys(popRefs).forEach(k => {
+    if (k !== except) popRefs[k].panel.classList.remove('open');
+  });
+}
+Object.values(popRefs).forEach(({btn, panel}) => {
+  btn.addEventListener('click', (e) => {
+    e.stopPropagation();
+    const willOpen = !panel.classList.contains('open');
+    closePops();
+    panel.classList.toggle('open', willOpen);
+  });
+  panel.addEventListener('click', (e) => e.stopPropagation());
+});
+document.addEventListener('click', () => closePops());
+document.addEventListener('keydown', (e) => { if (e.key === 'Escape') closePops(); });
+
 /* 倍速 */
-$('#speedGroup').addEventListener('click', (e) => {
+const speedSlider = $('#speedSlider'), speedValue = $('#speedValue'), speedLabel = $('#speedLabel');
+const fmtSpeed = (v) => v.toFixed(2).replace(/\.?0+$/, '') + 'x';
+function applySpeed(v, silent){
+  state.speed = Math.min(2, Math.max(0.5, Math.round(v * 100) / 100));
+  const pct = (state.speed - 0.5) / 1.5 * 100;
+  speedSlider.value = state.speed;
+  speedSlider.style.background = `linear-gradient(90deg,rgba(255,255,255,.55) ${pct}%,rgba(255,255,255,.12) ${pct}%)`;
+  speedValue.textContent = fmtSpeed(state.speed);
+  speedLabel.textContent = fmtSpeed(state.speed);
+  [...$('#speedChips').children].forEach(b =>
+    b.classList.toggle('on', parseFloat(b.dataset.speed) === state.speed));
+  if (!silent) toast('播放速度 ' + fmtSpeed(state.speed));
+}
+$('#speedChips').addEventListener('click', (e) => {
   const btn = e.target.closest('button[data-speed]');
   if (!btn) return;
-  state.speed = parseFloat(btn.dataset.speed);
-  [...$('#speedGroup').children].forEach(b => b.classList.toggle('on', b === btn));
-  toast('播放速度 ' + btn.textContent);
+  applySpeed(parseFloat(btn.dataset.speed));
 });
+speedSlider.addEventListener('input', () => applySpeed(parseFloat(speedSlider.value), true));
+$('#speedMinus').addEventListener('click', () => applySpeed(state.speed - 0.05));
+$('#speedPlus').addEventListener('click', () => applySpeed(state.speed + 0.05));
+
+/* 音量 */
+const volSlider = $('#vol'), volValue = $('#volValue');
+let lastVol = 62;
+function paintVol(){
+  const v = parseInt(volSlider.value, 10);
+  volValue.textContent = v + '%';
+  volSlider.style.background = `linear-gradient(90deg,rgba(255,255,255,.55) ${v}%,rgba(255,255,255,.12) ${v}%)`;
+  document.querySelectorAll('.vol-i').forEach(ic => ic.style.display = 'none');
+  const cls = v === 0 ? '.vol-low' : v < 50 ? '.vol-mid' : '.vol-high';
+  const show = document.querySelector(cls);
+  if (show) show.style.display = '';
+}
+volSlider.addEventListener('input', () => {
+  if (parseInt(volSlider.value, 10) > 0) lastVol = parseInt(volSlider.value, 10);
+  paintVol();
+});
+$('#volMute').addEventListener('click', () => {
+  const v = parseInt(volSlider.value, 10);
+  volSlider.value = v === 0 ? lastVol : 0;
+  paintVol();
+  toast(volSlider.value === '0' ? '已静音' : '音量 ' + volSlider.value + '%');
+});
+paintVol();
 
 /* A-B */
 $('#setA').addEventListener('click', () => {
@@ -747,11 +844,6 @@ let dragging = false;
 rail.addEventListener('mousedown', (e) => { dragging = true; seekFromEvent(e); });
 window.addEventListener('mousemove', (e) => { if (dragging) seekFromEvent(e); });
 window.addEventListener('mouseup', () => dragging = false);
-
-/* 音量 */
-$('#vol').addEventListener('input', (e) => {
-  e.target.style.background = `linear-gradient(90deg,rgba(255,255,255,.55) ${e.target.value}%,rgba(255,255,255,.12) ${e.target.value}%)`;
-});
 
 /* ================= 交互：字幕列表 ================= */
 list.addEventListener('click', (e) => {
@@ -808,18 +900,17 @@ $('#fontDown').addEventListener('click', () => {
   document.documentElement.style.setProperty('--cue-size', state.fontSize + 'px');
 });
 
-/* ================= 交互：视图切换 ================= */
-$('#viewSeg').addEventListener('click', (e) => {
-  const btn = e.target.closest('button[data-view]');
-  if (!btn) return;
-  state.view = btn.dataset.view;
-  [...$('#viewSeg').children].forEach(b => b.classList.toggle('on', b === btn));
-  const video = state.view === 'video';
+/* ================= 视图（按素材类型自动切换，无手动按钮） ================= */
+function applyView(view){
+  state.view = view;
+  const video = view === 'video';
   $('#videoScene').classList.toggle('is-hidden', !video);
   $('#audioScene').classList.toggle('is-hidden', video);
   $('#stageShell').classList.toggle('audio', !video);
-  toast(video ? '视频模式' : '纯音频波形模式');
-});
+}
+
+/* 返回素材库 */
+$('#backLib').addEventListener('click', () => { location.href = '../library.html'; });
 
 /* 其他按钮 toast */
 document.querySelectorAll('[data-toast]').forEach(el => {
@@ -846,7 +937,7 @@ setTimeout(() => lucide.createIcons(), 60);
 /* 深链接：#view=audio & #mode=blind，方便单独查看某个状态 */
 (function(){
   const p = new URLSearchParams(location.hash.slice(1));
-  if (p.get('view') === 'audio') $('#viewSeg').querySelector('[data-view="audio"]').click();
+  if (p.get('view') === 'audio') applyView('audio');
   const m = p.get('mode');
   if (m) $('#modeSeg').querySelector('[data-mode="' + m + '"]').click();
 })();

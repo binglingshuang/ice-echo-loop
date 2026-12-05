@@ -1,0 +1,623 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="UTF-8" />
+<meta name="viewport" content="width=device-width, initial-scale=1.0, viewport-fit=cover" />
+<title>EchoLoop · 偏好设置 Mock</title>
+<link rel="stylesheet" href="https://miaoda.feishu.cn/fonts/css2?family=Inter:wght@300;400;500;600;700&family=Noto+Sans+SC:wght@300;400;500;700&display=swap">
+<script src="https://fastly.jsdelivr.net/npm/@tailwindcss/browser@4"></script>
+<script src="https://fastly.jsdelivr.net/npm/lucide@0.469.0/dist/umd/lucide.min.js"></script>
+<style>
+  :root{
+    --bg:#0E1015; --panel:#161922; --card:#1E222D; --elev:#232838;
+    --line:rgba(255,255,255,.08); --line-soft:rgba(255,255,255,.05);
+    --text:#E8EAF0; --text-2:#A6ACBE; --muted:#6F778B;
+    --accent:#6366F1; --accent-2:#38BDF8; --warn:#F59E0B; --danger:#F87171; --ok:#34D399;
+  }
+  *{box-sizing:border-box;-webkit-tap-highlight-color:transparent}
+  html,body{height:100%}
+  body{
+    margin:0;background:var(--bg);color:var(--text);font-size:13px;line-height:1.5;
+    font-family:"Inter","Noto Sans SC","PingFang SC","Microsoft YaHei",system-ui,sans-serif;
+    font-variant-numeric:tabular-nums;-webkit-font-smoothing:antialiased;overflow:hidden;
+  }
+  button{font-family:inherit;border:0;background:none;color:inherit;cursor:pointer;padding:0}
+  input,select{font-family:inherit}
+  .num{font-variant-numeric:tabular-nums;font-feature-settings:"tnum" 1}
+  ::-webkit-scrollbar{width:9px;height:9px}
+  ::-webkit-scrollbar-thumb{background:rgba(255,255,255,.10);border-radius:8px}
+  ::-webkit-scrollbar-track{background:transparent}
+  .app{height:100vh;display:flex;flex-direction:column;
+       background:radial-gradient(1100px 600px at 8% -10%,rgba(99,102,241,.10),transparent 60%),var(--bg)}
+
+  /* 标题栏 */
+  .titlebar{height:44px;flex:0 0 44px;display:flex;align-items:center;gap:14px;padding-left:14px;
+      border-bottom:1px solid var(--line-soft);background:rgba(14,16,21,.72);backdrop-filter:blur(14px)}
+  .m-back{display:none;width:32px;height:32px;border-radius:9px;place-items:center;color:var(--text-2)}
+  .m-back svg{width:18px;height:18px}
+  .brand{display:flex;align-items:center;gap:9px;user-select:none}
+  .logo{width:22px;height:22px;border-radius:7px;display:grid;place-items:center;
+      background:linear-gradient(140deg,var(--accent),var(--accent-2));
+      box-shadow:0 0 0 1px rgba(255,255,255,.10),0 4px 14px rgba(99,102,241,.35)}
+  .logo svg{width:13px;height:13px;color:#0B0D12}
+  .brand-name{font-weight:600;font-size:13px;letter-spacing:.2px}
+  .brand-ver{font-size:10px;color:var(--muted);border:1px solid var(--line);border-radius:5px;padding:0 4px}
+  .crumb{display:flex;align-items:center;gap:6px;font-size:12px;color:var(--muted)}
+  .crumb svg{width:13px;height:13px}
+  .crumb b{color:var(--text-2);font-weight:500}
+  .tb-right{margin-left:auto;display:flex;align-items:center;gap:6px;padding-right:6px}
+  .win-controls{display:flex;margin-left:6px}
+  .win-controls button{width:36px;height:32px;display:grid;place-items:center;color:var(--muted)}
+  .win-controls button:hover{background:rgba(255,255,255,.07);color:var(--text)}
+  .win-controls button.close:hover{background:#E5484D;color:#fff}
+  .win-controls svg{width:13px;height:13px}
+
+  /* 主体 */
+  .main{flex:1;min-height:0;display:flex}
+  .sidebar{width:212px;flex:0 0 212px;border-right:1px solid var(--line-soft);padding:14px 10px;
+      display:flex;flex-direction:column;gap:2px;background:rgba(255,255,255,.012)}
+  .nav-label{font-size:10px;letter-spacing:.14em;color:#565E71;padding:8px 10px 6px;text-transform:uppercase}
+  .nav-item{display:flex;align-items:center;gap:9px;height:34px;padding:0 10px;border-radius:8px;
+      color:var(--text-2);font-size:12.5px;transition:.15s;width:100%;text-align:left}
+  .nav-item svg{width:15px;height:15px;color:var(--muted)}
+  .nav-item:hover{background:rgba(255,255,255,.05);color:var(--text)}
+  .nav-item.on{background:rgba(99,102,241,.16);color:#DCDDFF}
+  .nav-item.on svg{color:#A5B4FC}
+  .side-foot{margin-top:auto;padding:12px 10px;border-radius:10px;background:rgba(255,255,255,.03);
+      border:1px solid var(--line-soft)}
+  .side-foot p{margin:0;font-size:10px;line-height:1.6;color:#5E6578}
+
+  .content{flex:1;min-width:0;display:flex;flex-direction:column;overflow-y:auto}
+  .content-head{padding:22px 28px 6px}
+  h1{margin:0;font-size:21px;font-weight:600;letter-spacing:.2px}
+  .sub{font-size:11.5px;color:var(--muted);margin-top:3px}
+
+  .settings-body{flex:1;min-height:0;display:flex;gap:22px;padding:16px 28px 28px;align-items:flex-start}
+  .anchor-nav{flex:0 0 158px;position:sticky;top:16px;display:flex;flex-direction:column;gap:2px}
+  .anchor-nav button{display:flex;align-items:center;gap:8px;height:32px;padding:0 10px;border-radius:8px;
+      font-size:12.5px;color:var(--muted);text-align:left;transition:.15s}
+  .anchor-nav button svg{width:14px;height:14px}
+  .anchor-nav button:hover{color:var(--text-2);background:rgba(255,255,255,.04)}
+  .anchor-nav button.on{background:rgba(99,102,241,.14);color:#DCDDFF}
+  .anchor-nav button.on svg{color:#A5B4FC}
+
+  .panels{flex:1;min-width:0;display:flex;flex-direction:column;gap:18px;max-width:760px}
+  .panel{background:var(--panel);border:1px solid var(--line);border-radius:14px;overflow:hidden}
+  .panel-head{padding:16px 20px 0}
+  .panel-title{display:flex;align-items:center;gap:9px;font-size:14px;font-weight:600}
+  .panel-title svg{width:16px;height:16px;color:#A5B4FC}
+  .panel-desc{font-size:11px;color:var(--muted);margin-top:3px;padding-left:25px}
+
+  .row{display:flex;align-items:flex-start;gap:18px;padding:15px 20px;border-top:1px solid var(--line-soft)}
+  .row:first-of-type{border-top:0}
+  .row-info{flex:1;min-width:0}
+  .row-name{font-size:12.5px;color:var(--text)}
+  .row-desc{font-size:11px;color:var(--muted);margin-top:2px;line-height:1.6}
+  .row-control{flex:0 0 auto;display:flex;align-items:center;justify-content:flex-end;gap:10px;min-width:220px}
+  .row-control.grow{min-width:260px;flex:1;justify-content:flex-end}
+
+  /* 开关 */
+  .switch{position:relative;width:38px;height:22px;border-radius:99px;background:rgba(255,255,255,.12);
+      transition:.18s;flex:0 0 auto}
+  .switch::after{content:"";position:absolute;top:3px;left:3px;width:16px;height:16px;border-radius:50%;
+      background:#C7CCDA;transition:.18s}
+  .switch.on{background:linear-gradient(145deg,var(--accent),#4F52D9)}
+  .switch.on::after{left:19px;background:#fff}
+
+  /* 分段选择 */
+  .seg{display:flex;gap:2px;padding:3px;border-radius:9px;background:rgba(0,0,0,.30);border:1px solid var(--line-soft)}
+  .seg button{height:26px;padding:0 10px;border-radius:6px;font-size:11.5px;color:var(--muted);transition:.15s;
+      white-space:nowrap}
+  .seg button:hover{color:var(--text-2)}
+  .seg button.on{background:rgba(255,255,255,.11);color:var(--text)}
+  .seg.tight button{padding:0 8px}
+
+  /* 下拉 */
+  .select{height:32px;padding:0 10px;border-radius:9px;background:rgba(0,0,0,.30);border:1px solid var(--line);
+      color:var(--text-2);font-size:12px;outline:none;cursor:pointer}
+  .select:focus{border-color:rgba(99,102,241,.55)}
+
+  /* 滑块 */
+  .slider-wrap{display:flex;align-items:center;gap:12px;width:100%}
+  .slider-wrap input[type=range]{flex:1;appearance:none;height:4px;border-radius:99px;outline:none;
+      background:rgba(255,255,255,.12);cursor:pointer}
+  .slider-wrap input[type=range]::-webkit-slider-thumb{appearance:none;width:15px;height:15px;border-radius:50%;
+      background:#fff;border:3px solid var(--accent);box-shadow:0 2px 8px rgba(0,0,0,.5)}
+  .slider-val{font-size:12px;color:var(--text-2);min-width:52px;text-align:right}
+
+  /* 按钮 */
+  .btn{display:flex;align-items:center;gap:7px;height:32px;padding:0 13px;border-radius:9px;font-size:12px;
+      border:1px solid var(--line);background:rgba(255,255,255,.04);color:var(--text-2);transition:.15s}
+  .btn:hover{background:rgba(255,255,255,.08);color:var(--text)}
+  .btn svg{width:14px;height:14px}
+  .btn.danger{color:#FCA5A5;border-color:rgba(248,113,113,.28);background:rgba(248,113,113,.07)}
+  .btn.danger:hover{background:rgba(248,113,113,.14)}
+  .path-chip{display:flex;align-items:center;gap:8px;height:32px;padding:0 11px;border-radius:9px;
+      background:rgba(0,0,0,.30);border:1px solid var(--line-soft);font-size:11.5px;color:var(--text-2);
+      max-width:340px;min-width:200px}
+  .path-chip svg{width:13px;height:13px;color:var(--muted);flex:0 0 auto}
+  .path-chip .p{overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+
+  /* 快捷键表 */
+  .keys-table{padding:6px 0 10px}
+  .key-row{display:grid;grid-template-columns:150px minmax(0,1fr);gap:16px;align-items:center;
+      padding:9px 20px}
+  .key-row + .key-row{border-top:1px solid var(--line-soft)}
+  .key-act{font-size:12px;color:var(--text-2)}
+  .key-bind{display:flex;gap:5px;flex-wrap:wrap}
+  kbd{font-family:"Inter",system-ui,sans-serif;font-size:10.5px;color:var(--text-2);
+      background:rgba(255,255,255,.07);border:1px solid var(--line);border-bottom-width:2px;border-radius:5px;
+      padding:2px 7px;min-width:22px;text-align:center}
+
+  /* 关于 */
+  .about-grid{display:grid;grid-template-columns:1fr 1fr;gap:14px;padding:15px 20px}
+  .about-card{background:rgba(255,255,255,.025);border:1px solid var(--line-soft);border-radius:11px;padding:13px 15px}
+  .about-card .k{font-size:10.5px;color:var(--muted);margin-bottom:4px}
+  .about-card .v{font-size:12.5px;color:var(--text-2)}
+  .about-actions{display:flex;gap:10px;padding:0 20px 18px;flex-wrap:wrap}
+
+  .notice{display:flex;gap:10px;padding:13px 20px;border-top:1px solid var(--line-soft);
+      background:rgba(52,211,153,.05);font-size:11.5px;color:#9BE7C4;line-height:1.7}
+  .notice svg{width:15px;height:15px;flex:0 0 auto;color:var(--ok);margin-top:2px}
+
+  .toast{position:fixed;left:50%;bottom:44px;transform:translate(-50%,12px);padding:8px 14px;border-radius:9px;
+      background:var(--elev);border:1px solid var(--line);font-size:12px;box-shadow:0 18px 40px -18px #000;
+      opacity:0;pointer-events:none;transition:.2s;z-index:50;max-width:calc(100vw - 32px);text-align:center}
+  .toast.show{opacity:1;transform:translate(-50%,0)}
+
+  /* ================= 移动端（≤720px） ================= */
+  @media (max-width:720px){
+    body{overflow:auto}
+    .app{height:auto;min-height:100vh}
+
+    .titlebar{padding-left:10px;gap:10px}
+    .m-back{display:grid}
+    .crumb,.win-controls{display:none}
+    .brand-ver{display:none}
+
+    .sidebar{display:none}
+
+    .content{overflow:visible}
+    .content-head{padding:16px 16px 4px}
+    h1{font-size:18px}
+
+    .settings-body{flex-direction:column;gap:14px;padding:12px 14px 28px;align-items:stretch}
+
+    /* 锚点导航 → 横向滚动标签 */
+    .anchor-nav{position:static;flex-direction:row;gap:6px;overflow-x:auto;
+        padding:2px 0 4px;scrollbar-width:none}
+    .anchor-nav::-webkit-scrollbar{display:none}
+    .anchor-nav button{flex:0 0 auto;height:30px;padding:0 12px;border:1px solid var(--line-soft);
+        background:rgba(255,255,255,.03);font-size:12px}
+    .anchor-nav button.on{border-color:rgba(99,102,241,.45)}
+
+    .panels{max-width:none;gap:14px}
+    .panel{border-radius:16px}
+    .panel-head{padding:15px 16px 0}
+    .panel-desc{padding-left:0}
+
+    /* 设置行 → 上下堆叠，控件全宽 */
+    .row{flex-direction:column;gap:10px;padding:14px 16px}
+    .row-control,.row-control.grow{min-width:0;width:100%;justify-content:flex-start;flex-wrap:wrap}
+    .row-control .seg{width:100%}
+
+    /* 分段选择横向可滚动 */
+    .seg{overflow-x:auto;scrollbar-width:none}
+    .seg::-webkit-scrollbar{display:none}
+    .seg button{flex:0 0 auto}
+
+    .switch{width:44px;height:25px}
+    .switch::after{width:19px;height:19px}
+    .switch.on::after{left:22px}
+
+    .path-chip{max-width:100%;min-width:0;flex:1 1 auto}
+    .about-grid{grid-template-columns:1fr;gap:10px;padding:12px 16px}
+    .about-actions{padding:0 16px 16px}
+    .about-actions .btn{flex:1 1 auto;justify-content:center}
+
+    .key-row{grid-template-columns:1fr;gap:6px;padding:10px 16px}
+    .notice{padding:12px 16px}
+  }
+</style>
+</head>
+<body>
+<div class="app">
+  <!-- 标题栏 -->
+  <header class="titlebar">
+    <button class="m-back" id="backLib" aria-label="返回素材库"><i data-lucide="arrow-left"></i></button>
+    <div class="brand">
+      <div class="logo"><i data-lucide="audio-waveform"></i></div>
+      <span class="brand-name">EchoLoop</span>
+      <span class="brand-ver">0.1</span>
+    </div>
+    <div class="crumb"><i data-lucide="chevron-right"></i><span>设置</span><b>偏好设置</b></div>
+    <div class="tb-right">
+      <div class="win-controls">
+        <button data-toast="最小化（模拟）"><i data-lucide="minus"></i></button>
+        <button data-toast="最大化（模拟）"><i data-lucide="square"></i></button>
+        <button class="close" data-toast="关闭窗口（模拟）"><i data-lucide="x"></i></button>
+      </div>
+    </div>
+  </header>
+
+  <div class="main">
+    <!-- 侧栏（桌面端） -->
+    <aside class="sidebar">
+      <div class="nav-label">库</div>
+      <button class="nav-item" id="navLibrary"><i data-lucide="library"></i><span>全部素材</span></button>
+      <button class="nav-item" data-toast="最近播放（原型未实现）"><i data-lucide="history"></i><span>最近播放</span></button>
+      <button class="nav-item" data-toast="星标句子（原型未实现）"><i data-lucide="star"></i><span>星标句子</span></button>
+      <button class="nav-item" data-toast="待配字幕（原型未实现）"><i data-lucide="captions"></i><span>待配字幕</span></button>
+
+      <div class="nav-label">其他</div>
+      <button class="nav-item on"><i data-lucide="settings"></i><span>偏好设置</span></button>
+      <button class="nav-item" data-toast="快捷键见本页「快捷键」分组"><i data-lucide="keyboard"></i><span>快捷键</span></button>
+
+      <div class="side-foot">
+        <p>所有偏好仅保存在本机，不联网、不上传，手机与电脑互不同步。</p>
+      </div>
+    </aside>
+
+    <!-- 内容 -->
+    <section class="content">
+      <div class="content-head">
+        <h1>偏好设置</h1>
+        <div class="sub">语速、字幕、外观与存储等本机偏好 · 修改后即时生效</div>
+      </div>
+
+      <div class="settings-body">
+        <!-- 锚点导航：桌面竖排 / 手机横向标签 -->
+        <nav class="anchor-nav" id="anchorNav">
+          <button class="on" data-target="playback"><i data-lucide="play"></i><span>播放</span></button>
+          <button data-target="subtitle"><i data-lucide="captions"></i><span>字幕</span></button>
+          <button data-target="appearance"><i data-lucide="palette"></i><span>外观</span></button>
+          <button data-target="storage"><i data-lucide="hard-drive"></i><span>存储与隐私</span></button>
+          <button data-target="shortcuts"><i data-lucide="keyboard"></i><span>快捷键</span></button>
+          <button data-target="about"><i data-lucide="info"></i><span>关于</span></button>
+        </nav>
+
+        <div class="panels">
+          <!-- ===== 播放 ===== -->
+          <section class="panel" id="playback">
+            <div class="panel-head">
+              <div class="panel-title"><i data-lucide="play"></i><span>播放</span></div>
+              <div class="panel-desc">影响默认播放行为与循环练习方式</div>
+            </div>
+
+            <div class="row">
+              <div class="row-info">
+                <div class="row-name">默认语速</div>
+                <div class="row-desc">新建素材时使用的起始倍速，变速保持音高不变；切换素材时沿用当前语速。</div>
+              </div>
+              <div class="row-control">
+                <div class="seg tight" id="speedSeg"></div>
+              </div>
+            </div>
+
+            <div class="row">
+              <div class="row-info">
+                <div class="row-name">记忆上次播放位置</div>
+                <div class="row-desc">再次打开同一素材时，回到上次所在句子的开头。</div>
+              </div>
+              <div class="row-control">
+                <button class="switch on" data-toggle="remember" aria-label="记忆播放位置"></button>
+              </div>
+            </div>
+
+            <div class="row">
+              <div class="row-info">
+                <div class="row-name">点击字幕句子的行为</div>
+                <div class="row-desc">单击与双击句子的动作可互换；另一种动作由另一种点击方式触发。</div>
+              </div>
+              <div class="row-control">
+                <div class="seg" id="clickSeg">
+                  <button class="on" data-val="jump">单击跳转 · 双击连续播放</button>
+                  <button data-val="continuous">单击连续播放 · 双击跳转</button>
+                </div>
+              </div>
+            </div>
+
+            <div class="row">
+              <div class="row-info">
+                <div class="row-name">单句循环句间间隔</div>
+                <div class="row-desc">两句之间停留的留白时间，便于跟读模仿；范围 0 – 500ms。</div>
+              </div>
+              <div class="row-control grow">
+                <div class="slider-wrap">
+                  <input type="range" min="0" max="500" step="50" value="200" id="gapSlider" />
+                  <span class="slider-val num" id="gapVal">200 ms</span>
+                </div>
+              </div>
+            </div>
+          </section>
+
+          <!-- ===== 字幕 ===== -->
+          <section class="panel" id="subtitle">
+            <div class="panel-head">
+              <div class="panel-title"><i data-lucide="captions"></i><span>字幕</span></div>
+              <div class="panel-desc">字幕显示、编码与时间轴偏移</div>
+            </div>
+
+            <div class="row">
+              <div class="row-info">
+                <div class="row-name">显示字幕</div>
+                <div class="row-desc">在播放器画面下方显示当前句字幕；关闭后仅保留右侧字幕列表高亮。</div>
+              </div>
+              <div class="row-control">
+                <button class="switch on" data-toggle="showSub" aria-label="显示字幕"></button>
+              </div>
+            </div>
+
+            <div class="row">
+              <div class="row-info">
+                <div class="row-name">默认字幕编码</div>
+                <div class="row-desc">导入字幕文件时优先使用的字符编码；自动识别失败时可手动切换。</div>
+              </div>
+              <div class="row-control">
+                <select class="select" id="encodingSel">
+                  <option value="auto" selected>自动识别</option>
+                  <option value="utf8">UTF-8</option>
+                  <option value="gbk">GBK</option>
+                </select>
+              </div>
+            </div>
+
+            <div class="row">
+              <div class="row-info">
+                <div class="row-name">字幕整体偏移</div>
+                <div class="row-desc">修正字幕与音频不同步，按 ±0.1s 步进；负值表示字幕提前。</div>
+              </div>
+              <div class="row-control grow">
+                <div class="slider-wrap">
+                  <input type="range" min="-20" max="20" step="1" value="0" id="offsetSlider" />
+                  <span class="slider-val num" id="offsetVal">+0.0 s</span>
+                </div>
+              </div>
+            </div>
+
+            <div class="row">
+              <div class="row-info">
+                <div class="row-name">播放时自动滚动跟随</div>
+                <div class="row-desc">当前句自动滚动到字幕列表中部；手动滚动后暂停跟随 3 秒再恢复。</div>
+              </div>
+              <div class="row-control">
+                <button class="switch on" data-toggle="follow" aria-label="自动滚动跟随"></button>
+              </div>
+            </div>
+          </section>
+
+          <!-- ===== 外观 ===== -->
+          <section class="panel" id="appearance">
+            <div class="panel-head">
+              <div class="panel-title"><i data-lucide="palette"></i><span>外观</span></div>
+              <div class="panel-desc">主题、字号与界面语言</div>
+            </div>
+
+            <div class="row">
+              <div class="row-info">
+                <div class="row-name">主题</div>
+                <div class="row-desc">跟随系统外观，或固定深色 / 浅色。当前原型以深色为主。</div>
+              </div>
+              <div class="row-control">
+                <div class="seg" id="themeSeg">
+                  <button data-val="auto">跟随系统</button>
+                  <button class="on" data-val="dark">深色</button>
+                  <button data-val="light">浅色</button>
+                </div>
+              </div>
+            </div>
+
+            <div class="row">
+              <div class="row-info">
+                <div class="row-name">字幕字号</div>
+                <div class="row-desc">播放器画面下方当前句字幕的字号大小。</div>
+              </div>
+              <div class="row-control">
+                <div class="seg" id="sizeSeg">
+                  <button data-val="sm">小</button>
+                  <button class="on" data-val="md">中</button>
+                  <button data-val="lg">大</button>
+                </div>
+              </div>
+            </div>
+
+            <div class="row">
+              <div class="row-info">
+                <div class="row-name">界面语言</div>
+                <div class="row-desc">应用菜单与按钮文案所用语言，不影响素材与字幕内容。</div>
+              </div>
+              <div class="row-control">
+                <div class="seg" id="langSeg">
+                  <button class="on" data-val="zh">简体中文</button>
+                  <button data-val="en">English</button>
+                </div>
+              </div>
+            </div>
+          </section>
+
+          <!-- ===== 存储与隐私 ===== -->
+          <section class="panel" id="storage">
+            <div class="panel-head">
+              <div class="panel-title"><i data-lucide="hard-drive"></i><span>存储与隐私</span></div>
+              <div class="panel-desc">本机数据目录、缓存清理与隐私说明</div>
+            </div>
+
+            <div class="row">
+              <div class="row-info">
+                <div class="row-name">缓存占用</div>
+                <div class="row-desc">封面缩略图等临时文件，清空后不影响素材与字幕绑定。</div>
+              </div>
+              <div class="row-control">
+                <span class="num" style="font-size:12px;color:var(--text-2)">46.2 MB</span>
+                <button class="btn" id="clearCache"><i data-lucide="trash-2"></i><span>清空缓存</span></button>
+              </div>
+            </div>
+
+            <div class="row">
+              <div class="row-info">
+                <div class="row-name">数据目录</div>
+                <div class="row-desc">素材库、字幕绑定、播放进度与偏好均保存在此目录。</div>
+              </div>
+              <div class="row-control">
+                <div class="path-chip"><i data-lucide="folder-open"></i><span class="p num">C:\Users\bingl\AppData\Roaming\EchoLoop</span></div>
+                <button class="btn" id="openDir"><i data-lucide="folder-search"></i><span>打开目录</span></button>
+              </div>
+            </div>
+
+            <div class="notice">
+              <i data-lucide="shield-check"></i>
+              <span>EchoLoop 不联网、不上传任何文件与播放记录；素材库、字幕绑定与进度全部为本机数据，手机与电脑各自独立，不做云同步。</span>
+            </div>
+          </section>
+
+          <!-- ===== 快捷键 ===== -->
+          <section class="panel" id="shortcuts">
+            <div class="panel-head">
+              <div class="panel-title"><i data-lucide="keyboard"></i><span>快捷键</span></div>
+              <div class="panel-desc">仅桌面端生效，移动端无键盘操作</div>
+            </div>
+            <div class="keys-table">
+              <div class="key-row">
+                <span class="key-act">播放 / 暂停</span>
+                <span class="key-bind"><kbd>Space</kbd></span>
+              </div>
+              <div class="key-row">
+                <span class="key-act">后退 / 前进 3 秒</span>
+                <span class="key-bind"><kbd>←</kbd><kbd>→</kbd></span>
+              </div>
+              <div class="key-row">
+                <span class="key-act">上一句 / 下一句</span>
+                <span class="key-bind"><kbd>↑</kbd><kbd>↓</kbd></span>
+              </div>
+              <div class="key-row">
+                <span class="key-act">调整语速</span>
+                <span class="key-bind"><kbd>[</kbd><kbd>]</kbd></span>
+              </div>
+              <div class="key-row">
+                <span class="key-act">切换循环模式</span>
+                <span class="key-bind"><kbd>L</kbd></span>
+              </div>
+            </div>
+          </section>
+
+          <!-- ===== 关于 ===== -->
+          <section class="panel" id="about">
+            <div class="panel-head">
+              <div class="panel-title"><i data-lucide="info"></i><span>关于</span></div>
+              <div class="panel-desc">版本信息与偏好重置</div>
+            </div>
+            <div class="about-grid">
+              <div class="about-card">
+                <div class="k">应用版本</div>
+                <div class="v num">EchoLoop 0.1.0</div>
+              </div>
+              <div class="about-card">
+                <div class="k">技术基座</div>
+                <div class="v">Tauri 2 · React 19 · TypeScript</div>
+              </div>
+              <div class="about-card">
+                <div class="k">支持格式</div>
+                <div class="v">mp4 / mkv / webm · mp3 / m4a / aac / wav / flac / ogg</div>
+              </div>
+              <div class="about-card">
+                <div class="k">字幕格式</div>
+                <div class="v">srt · vtt · 带时间轴纯文本</div>
+              </div>
+            </div>
+            <div class="about-actions">
+              <button class="btn danger" id="resetPref"><i data-lucide="rotate-ccw"></i><span>重置全部偏好</span></button>
+              <button class="btn" data-toast="检查更新：原型阶段暂不提供联网更新"><i data-lucide="refresh-cw"></i><span>检查更新</span></button>
+            </div>
+          </section>
+        </div>
+      </div>
+    </section>
+  </div>
+</div>
+
+<div class="toast" id="toast"></div>
+
+<script>
+const $ = s => document.querySelector(s);
+const $$ = s => [...document.querySelectorAll(s)];
+const toast = m => { const el=$('#toast'); el.textContent=m; el.classList.add('show');
+  clearTimeout(el._t); el._t=setTimeout(()=>el.classList.remove('show'),1600); };
+
+/* 默认语速档位 */
+const speeds = ["0.5×","0.6×","0.75×","0.8×","0.9×","1.0×","1.1×","1.25×","1.5×","1.75×","2.0×"];
+const speedSeg = $('#speedSeg');
+speedSeg.innerHTML = speeds.map(v => `<button data-val="${v}" class="${v==='1.0×'?'on':''}">${v}</button>`).join('');
+
+/* 通用：分段选择 */
+function bindSeg(sel, cb){
+  const seg = $(sel);
+  seg.onclick = e => {
+    const b = e.target.closest('button'); if(!b) return;
+    [...seg.children].forEach(x=>x.classList.toggle('on', x===b));
+    cb && cb(b.dataset.val, b.textContent.trim());
+  };
+}
+bindSeg('#speedSeg', v => toast('默认语速已设为 ' + v));
+bindSeg('#clickSeg', v => toast(v === 'jump' ? '单击跳转 · 双击连续播放' : '单击连续播放 · 双击跳转'));
+bindSeg('#themeSeg', v => toast('主题：' + {auto:'跟随系统',dark:'深色',light:'浅色'}[v]));
+bindSeg('#sizeSeg', v => toast('字幕字号：' + {sm:'小',md:'中',lg:'大'}[v]));
+bindSeg('#langSeg', v => toast(v === 'zh' ? '界面语言：简体中文' : 'Interface language: English'));
+
+/* 通用：开关 */
+$$('[data-toggle]').forEach(sw => {
+  sw.onclick = () => {
+    sw.classList.toggle('on');
+    const on = sw.classList.contains('on');
+    const map = {remember:'记忆播放位置', showSub:'显示字幕', follow:'自动滚动跟随'};
+    toast((on?'已开启':'已关闭') + ' · ' + map[sw.dataset.toggle]);
+  };
+});
+
+/* 句间间隔滑块 */
+const gapSlider = $('#gapSlider'), gapVal = $('#gapVal');
+gapSlider.oninput = () => gapVal.textContent = gapSlider.value + ' ms';
+
+/* 字幕偏移滑块（0.1s 步进，滑块单位 0.1s） */
+const offsetSlider = $('#offsetSlider'), offsetVal = $('#offsetVal');
+offsetSlider.oninput = () => {
+  const v = Number(offsetSlider.value) / 10;
+  offsetVal.textContent = (v >= 0 ? '+' : '') + v.toFixed(1) + ' s';
+};
+
+/* 下拉 */
+$('#encodingSel').onchange = e => toast('默认字幕编码：' + e.target.selectedOptions[0].text);
+
+/* 操作按钮 */
+$('#clearCache').onclick = () => { $('#clearCache').closest('.row').querySelector('.num').textContent = '0 MB'; toast('缓存已清空，不影响素材与字幕绑定'); };
+$('#openDir').onclick = () => toast('在系统文件管理器中打开数据目录（模拟）');
+$('#resetPref').onclick = () => toast('已恢复全部偏好为默认值（模拟）');
+const goLibrary = () => location.href = 'library.html';
+$('#navLibrary').onclick = goLibrary;
+$('#backLib').onclick = goLibrary;
+
+/* 锚点高亮（桌面端滚动监听；手机端点击标签即定位） */
+const panels = $$('.panel');
+$('#anchorNav').onclick = e => {
+  const b = e.target.closest('button[data-target]'); if(!b) return;
+  $$('#anchorNav button').forEach(x=>x.classList.toggle('on', x===b));
+  const el = document.getElementById(b.dataset.target);
+  el && el.scrollIntoView({behavior:'smooth', block:'start'});
+};
+const io = new IntersectionObserver(entries => {
+  entries.forEach(en => {
+    if (en.isIntersecting){
+      $$('#anchorNav button').forEach(x=>x.classList.toggle('on', x.dataset.target===en.target.id));
+    }
+  });
+},{root:'.content', rootMargin:'-20% 0px -70% 0px'});
+panels.forEach(p => io.observe(p));
+
+/* 其余 toast 占位 */
+document.querySelectorAll('[data-toast]').forEach(el=>{
+  el.onclick = () => toast(el.dataset.toast);
+});
+
+lucide.createIcons();
+</script>
+</body>
+</html>
