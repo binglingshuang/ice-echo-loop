@@ -264,8 +264,24 @@ fn media_relative_paths(
     Ok((media_path, subtitles))
 }
 
+#[cfg(not(target_os = "android"))]
+fn move_file_to_trash(path: &std::path::Path) -> Result<(), AppError> {
+    trash::delete(path).map_err(|error| {
+        eprintln!("[trash] {error}");
+        AppError::new("trash_error", "移入回收站失败")
+    })
+}
+
+#[cfg(target_os = "android")]
+fn move_file_to_trash(_path: &std::path::Path) -> Result<(), AppError> {
+    Err(AppError::new(
+        "trash_unsupported",
+        "Android 不支持系统回收站，请使用“从库中移除”",
+    ))
+}
+
 /// 删除素材记录及其副本。`use_trash` 为 true 时把副本移入系统回收站，
-/// 否则直接删除。数据库记录一律删除，cue 由外键级联清理。
+/// Android 不支持系统回收站。数据库记录一律删除，cue 由外键级联清理。
 fn delete_media_record(db: &Db, id: &str, use_trash: bool) -> Result<(), AppError> {
     let guard = db
         .conn
@@ -282,10 +298,7 @@ fn delete_media_record(db: &Db, id: &str, use_trash: bool) -> Result<(), AppErro
             continue;
         }
         if use_trash {
-            trash::delete(&absolute).map_err(|error| {
-                eprintln!("[trash] {error}");
-                AppError::new("trash_error", "移入回收站失败")
-            })?;
+            move_file_to_trash(&absolute)?;
         } else if let Err(error) = fs::remove_file(&absolute) {
             if error.kind() != std::io::ErrorKind::NotFound {
                 return Err(error.into());
