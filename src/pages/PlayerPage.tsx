@@ -7,13 +7,18 @@ import {
   type PointerEvent as ReactPointerEvent,
 } from "react";
 import {
+  ArrowLeftRight,
   Captions,
   ExternalLink,
   FileWarning,
   Maximize2,
   Pause,
   Play,
+  Repeat,
+  Repeat1,
   RotateCcw,
+  SkipBack,
+  SkipForward,
   Volume1,
   Volume2,
   VolumeX,
@@ -38,9 +43,21 @@ import {
   type CaptionSize,
 } from "../components/StageCaption";
 import { SubtitlePanel } from "../components/SubtitlePanel";
+import { SpeedControl } from "../components/SpeedControl";
 import { useImportStore } from "../ui/importStore";
 import { resolveMediaSrc } from "../lib/mediaSrc";
 import { findCueIndexAt } from "../lib/subtitle";
+import {
+  LOOP_HINT,
+  LOOP_LABEL,
+  clampSpeed,
+  formatSpeed,
+  nextLoopMode,
+  parseLoopMode,
+  snapToCueBoundary,
+  type LoopMode,
+} from "../lib/loop";
+import { Tooltip } from "../ui/Tooltip";
 import { Button } from "../ui/Button";
 import { toast } from "../ui/toast";
 
@@ -140,8 +157,34 @@ export function PlayerPage({ id }: PlayerPageProps) {
   const [volume, setVolume] = useState(1);
   const [muted, setMuted] = useState(false);
   const [speed, setSpeed] = useState(1);
-  const [loopAll, setLoopAll] = useState(false);
+  // 循环（D-31 ~ D-33）：四态模式、A/B 两点与切换浮层
+  const [loopMode, setLoopMode] = useState<LoopMode>("none");
+  const [abA, setAbA] = useState<number | null>(null);
+  const [abB, setAbB] = useState<number | null>(null);
+  const [sentenceGapMs, setSentenceGapMs] = useState(200);
+  const [flash, setFlash] = useState<{
+    id: number;
+    tone: "info" | "warn";
+    text: string;
+    sub?: string;
+  } | null>(null);
   const lastVolumeRef = useRef(1);
+  const loopModeRef = useRef<LoopMode>("none");
+  const abARef = useRef<number | null>(null);
+  const abBRef = useRef<number | null>(null);
+  const gapRef = useRef(200);
+  const lastLoopJumpRef = useRef(0);
+  const holdTimerRef = useRef<number | null>(null);
+  const holdActiveRef = useRef(false);
+  const holdStartRef = useRef(0);
+  // 单句循环的目标句：只在进入模式或用户主动跳转时更新，避免播到句末时被「下一句」顶掉
+  const sentenceIndexRef = useRef(-1);
+  const flashTimerRef = useRef<number | null>(null);
+  const speedWriteRef = useRef<number | null>(null);
+  loopModeRef.current = loopMode;
+  abARef.current = abA;
+  abBRef.current = abB;
+  gapRef.current = sentenceGapMs;
   const videoRef = useRef<HTMLVideoElement>(null);
   const dragRef = useRef<{ startX: number; startWidth: number } | null>(null);
   const scrubbingRef = useRef(false);
@@ -187,25 +230,32 @@ export function PlayerPage({ id }: PlayerPageProps) {
     element.preservesPitch = true;
   }, [speed, reloadKey]);
 
+  // 整段循环交给媒体元素自身的 loop，单句与 A-B 由 rAF 判定边界。
   useEffect(() => {
     const element = videoRef.current;
     if (element) {
-      element.loop = loopAll;
+      element.loop = loopMode === "all";
     }
-  }, [loopAll, reloadKey]);
+  }, [loopMode, reloadKey]);
 
+  // 语速、循环模式与单句间隔都按偏好恢复，跨素材与重启沿用。
   useEffect(() => {
     let disposed = false;
     prefApi
       .all()
       .then((prefs) => {
-        const saved = Number(prefs["playback.speed"]);
-        if (!disposed && Number.isFinite(saved) && saved >= 0.5 && saved <= 2) {
-          setSpeed(Math.round(saved * 100) / 100);
+        if (disposed) {
+          return;
+        }
+        setSpeed(clampSpeed(Number(prefs["playback.speed"])));
+        setLoopMode(parseLoopMode(prefs["playback.loop_mode"]));
+        const gap = Number(prefs["playback.sentence_gap_ms"]);
+        if (Number.isFinite(gap)) {
+          setSentenceGapMs(Math.min(500, Math.max(0, Math.round(gap))));
         }
       })
       .catch(() => {
-        // 读取失败时按 1.0× 播放。
+        // 读取失败时按 1.0× 不循环播放。
       });
     return () => {
       disposed = true;
@@ -291,16 +341,33 @@ export function PlayerPage({ id }: PlayerPageProps) {
           break;
         case "[":
           event.preventDefault();
-          changeSpeed(-0.05);
+          setPlaybackSpeed(speed - 0.05);
           break;
         case "]":
           event.preventDefault();
-          changeSpeed(0.05);
+          setPlaybackSpeed(speed + 0.05);
           break;
         case "l":
         case "L":
           event.preventDefault();
-          toggleLoop();
+          cycleLoopMode();
+          break;
+        case "a":
+        case "A":
+          event.preventDefault();
+          setPointA();
+          break;
+        case "b":
+        case "B":
+          event.preventDefault();
+          setPointB();
+          break;
+        case "x":
+        case "X":
+          if (abARef.current != null || abBRef.current != null) {
+            event.preventDefault();
+            clearAB();
+          }
           break;
         default:
           break;
@@ -309,7 +376,7 @@ export function PlayerPage({ id }: PlayerPageProps) {
 
     window.addEventListener("keydown", onKeyDown);
     return () => window.removeEventListener("keydown", onKeyDown);
-  }, [speed, loopAll]);
+  });
 
   // 直接粘贴地址或刷新进入播放页时，也要先确认副本还在。
   useEffect(() => {
@@ -350,6 +417,7 @@ export function PlayerPage({ id }: PlayerPageProps) {
     setCuesLoading(false);
     cuesRef.current = [];
     activeCueRef.current = -1;
+    sentenceIndexRef.current = -1;
     setActiveCue(-1);
     lostRef.current = false;
     lostPositionRef.current = 0;
@@ -361,6 +429,10 @@ export function PlayerPage({ id }: PlayerPageProps) {
     setBufferedMs(0);
     setBuffering(false);
     scrubbingRef.current = false;
+    // A/B 两点属于单个素材，换素材后清空，避免沿用上一段的时间戳。
+    setAbA(null);
+    setAbB(null);
+    cancelHold();
 
     (async () => {
       const intact = await mediaApi.check(id).catch(() => false);
@@ -437,6 +509,7 @@ export function PlayerPage({ id }: PlayerPageProps) {
         ? findCueIndexAt(list, Math.round(element.currentTime * 1000), offsetRef.current)
         : -1;
       activeCueRef.current = index;
+      sentenceIndexRef.current = index;
       setActiveCue(index);
     })();
     return () => {
@@ -459,7 +532,45 @@ export function PlayerPage({ id }: PlayerPageProps) {
       activeCueRef.current = index;
       setActiveCue(index);
     }
+    if (loopModeRef.current === "sentence") {
+      sentenceIndexRef.current = index;
+    }
   }, [offsetMs]);
+
+  /**
+   * 单句 / A-B 的边界判定：只在播放中用 rAF 检查，
+   * 暂停时完全不跑，避免空转。
+   */
+  useEffect(() => {
+    if (!playing) {
+      return;
+    }
+    let raf = 0;
+    const tick = () => {
+      const element = videoRef.current;
+      if (element && !element.paused && !element.seeking) {
+        checkLoopBoundary(element);
+      }
+      raf = window.requestAnimationFrame(tick);
+    };
+    raf = window.requestAnimationFrame(tick);
+    return () => window.cancelAnimationFrame(raf);
+  }, [playing, loopMode, abA, abB, sentenceGapMs, offsetMs, reloadKey]);
+
+  // 离开播放页时清掉三个定时器，避免卸载后还有回调改状态。
+  useEffect(() => {
+    return () => {
+      if (holdTimerRef.current != null) {
+        window.clearTimeout(holdTimerRef.current);
+      }
+      if (flashTimerRef.current != null) {
+        window.clearTimeout(flashTimerRef.current);
+      }
+      if (speedWriteRef.current != null) {
+        window.clearTimeout(speedWriteRef.current);
+      }
+    };
+  }, []);
 
   /** 重新读取字幕（导入 / 切编码后都走这一条）。 */
   async function loadSubtitle(mediaId: string) {
@@ -480,6 +591,7 @@ export function PlayerPage({ id }: PlayerPageProps) {
         ? findCueIndexAt(list, Math.round(element.currentTime * 1000), offsetRef.current)
         : -1;
       activeCueRef.current = index;
+      sentenceIndexRef.current = index;
       setActiveCue(index);
     } finally {
       setCuesLoading(false);
@@ -551,20 +663,28 @@ export function PlayerPage({ id }: PlayerPageProps) {
     }
   }
 
-  /** 点击句子或上下句跳转：定位到该句（含整体偏移）的起点并继续播放。 */
-  function seekToCue(cue: CueRow) {
+  /**
+   * 跳到某句开头：含整体偏移。
+   * `keepPlayState` 为 true 时保持当前播放状态（上下句跳转），否则句一点即播。
+   */
+  function seekToCue(cue: CueRow, options?: { keepPlayState?: boolean }) {
     const element = videoRef.current;
     if (!element) {
       return;
     }
+    const shouldPlay = options?.keepPlayState
+      ? !element.paused || holdActiveRef.current
+      : true;
+    cancelHold();
     const target = Math.max(0, cue.startMs + offsetRef.current);
     element.currentTime = target / 1000;
     setCurrentMs(target);
     setScrubMs(null);
     lastWriteRef.current = target;
     activeCueRef.current = cue.index;
+    sentenceIndexRef.current = cue.index;
     setActiveCue(cue.index);
-    if (element.paused) {
+    if (shouldPlay) {
       void element.play().catch(() => setFailed(true));
     }
   }
@@ -590,15 +710,49 @@ export function PlayerPage({ id }: PlayerPageProps) {
     void prefApi.set("subtitle.offset_ms", "0").catch(() => {});
   }
 
+  /** 单句循环中用户改变位置（拖动、快进、换素材恢复）后，重新锁定目标句。 */
+  function syncSentenceTarget(ms: number) {
+    if (loopModeRef.current !== "sentence" || cuesRef.current.length === 0) {
+      return;
+    }
+    sentenceIndexRef.current = findCueIndexAt(
+      cuesRef.current,
+      Math.round(ms),
+      offsetRef.current,
+    );
+  }
+
+  /** 按当前播放时间定位所属句，再前进 / 后退一句；第一句往前回到素材开头。 */
   function jumpCue(delta: number) {
     const list = cuesRef.current;
     if (list.length === 0) {
       toast.info("这个素材还没有字幕句");
       return;
     }
-    const current = activeCueRef.current >= 0 ? activeCueRef.current : 0;
-    const target = Math.min(list.length - 1, Math.max(0, current + delta));
-    seekToCue(list[target]);
+    const element = videoRef.current;
+    if (!element) {
+      return;
+    }
+    const nowMs = Math.round(element.currentTime * 1000);
+    // 用时间实时定位，不依赖可能滞后的高亮状态；句间空隙算作上一句。
+    const current = findCueIndexAt(list, nowMs, offsetRef.current);
+    const target = current + delta;
+
+    if (target < 0) {
+      cancelHold();
+      element.currentTime = 0;
+      setCurrentMs(0);
+      setScrubMs(null);
+      lastWriteRef.current = 0;
+      const index = findCueIndexAt(list, 0, offsetRef.current);
+      activeCueRef.current = index;
+      sentenceIndexRef.current = index;
+      setActiveCue(index);
+      return;
+    }
+
+    const index = Math.min(list.length - 1, target);
+    seekToCue(list[index], { keepPlayState: true });
   }
 
   function togglePlay() {
@@ -614,6 +768,15 @@ export function PlayerPage({ id }: PlayerPageProps) {
     // 副本丢失时播放键等同于「重试」。
     if (lost) {
       void retryLost();
+      return;
+    }
+    // 单句循环的句末留白里按播放：视为暂停，停在句首，等再按一次继续。
+    if (holdActiveRef.current) {
+      const restart = holdStartRef.current;
+      cancelHold();
+      element.currentTime = restart / 1000;
+      setCurrentMs(restart);
+      setPlaying(false);
       return;
     }
     if (element.paused) {
@@ -828,6 +991,7 @@ export function PlayerPage({ id }: PlayerPageProps) {
       element.currentTime = target / 1000;
     }
     setCurrentMs(target);
+    syncSentenceTarget(target);
   }
 
   function changeVolume(next: number) {
@@ -859,24 +1023,250 @@ export function PlayerPage({ id }: PlayerPageProps) {
     const next = Math.min(total, Math.max(0, element.currentTime + deltaMs / 1000));
     element.currentTime = next;
     setCurrentMs(next * 1000);
+    syncSentenceTarget(next * 1000);
   }
 
-  function changeSpeed(delta: number) {
-    const next = Math.round(Math.min(2, Math.max(0.5, speed + delta)) * 100) / 100;
-    if (next === speed) {
+  /** 变速：`silent` 供滑杆拖动使用；写库延后 250ms，避免一次拖动写几十条。 */
+  function setPlaybackSpeed(next: number, silent = false) {
+    const value = clampSpeed(next);
+    if (Math.abs(value - speed) < 0.001) {
       return;
     }
-    setSpeed(next);
-    toast.info(`语速 ${next.toFixed(2)}×`);
-    void prefApi
-      .set("playback.speed", next.toFixed(2))
-      .catch(() => {});
+    setSpeed(value);
+    if (!silent) {
+      showFlash("info", `语速 ${formatSpeed(value)}`, "变速不变调");
+    }
+    if (speedWriteRef.current != null) {
+      window.clearTimeout(speedWriteRef.current);
+    }
+    speedWriteRef.current = window.setTimeout(() => {
+      speedWriteRef.current = null;
+      void prefApi.set("playback.speed", value.toFixed(2)).catch(() => {});
+    }, 250);
   }
 
-  function toggleLoop() {
-    const next = !loopAll;
-    setLoopAll(next);
-    toast.info(next ? "循环：整段循环" : "循环：不循环");
+  /** 1.5s 浮层提示：切换循环、设 A/B 都用它，不打断播放。 */
+  function showFlash(tone: "info" | "warn", text: string, sub?: string) {
+    if (flashTimerRef.current != null) {
+      window.clearTimeout(flashTimerRef.current);
+    }
+    setFlash({ id: Date.now(), tone, text, sub });
+    flashTimerRef.current = window.setTimeout(() => {
+      flashTimerRef.current = null;
+      setFlash(null);
+    }, 1500);
+  }
+
+  /** 取消单句留白；返回取消前是否正处于留白中。 */
+  function cancelHold(): boolean {
+    if (holdTimerRef.current != null) {
+      window.clearTimeout(holdTimerRef.current);
+      holdTimerRef.current = null;
+    }
+    const active = holdActiveRef.current;
+    holdActiveRef.current = false;
+    return active;
+  }
+
+  /** 句末留白：暂停 gap 毫秒后回到句首继续，形成真实的句间间隔。 */
+  function startSentenceHold(element: HTMLVideoElement, startMs: number) {
+    if (holdActiveRef.current) {
+      return;
+    }
+    holdActiveRef.current = true;
+    holdStartRef.current = startMs;
+    element.pause();
+    // 留白期间保持「播放中」的界面状态，避免播放键图标与高亮闪烁。
+    const gap = Math.min(500, Math.max(0, gapRef.current));
+    holdTimerRef.current = window.setTimeout(() => {
+      holdTimerRef.current = null;
+      const next = videoRef.current;
+      if (!next || !holdActiveRef.current) {
+        return;
+      }
+      holdActiveRef.current = false;
+      next.currentTime = startMs / 1000;
+      setCurrentMs(startMs);
+      void next.play().catch(() => setFailed(true));
+    }, gap);
+  }
+
+  /** 循环边界判定：单句看句末、A-B 看 B 点，越界即回起点。 */
+  function checkLoopBoundary(element: HTMLVideoElement) {
+    const mode = loopModeRef.current;
+    const ms = element.currentTime * 1000;
+
+    if (mode === "sentence") {
+      const list = cuesRef.current;
+      const cue = list[sentenceIndexRef.current];
+      if (!cue) {
+        return;
+      }
+      const start = Math.max(0, cue.startMs + offsetRef.current);
+      const end = Math.max(start, cue.endMs + offsetRef.current);
+      if (ms >= end - 12) {
+        startSentenceHold(element, start);
+      }
+      return;
+    }
+
+    if (mode === "ab") {
+      const a = abARef.current;
+      const b = abBRef.current;
+      if (a == null || b == null || b <= a) {
+        return;
+      }
+      // 越过 B 点，或用户拖到 A 点之前，都拉回 A 点。
+      if (ms >= b - 12 || ms < a - 400) {
+        loopJump(a);
+      }
+    }
+  }
+
+  /** 跳回循环起点；250ms 内只跳一次，避免 currentTime 尚未落地时重复触发。 */
+  function loopJump(targetMs: number) {
+    const element = videoRef.current;
+    if (!element) {
+      return;
+    }
+    const now = performance.now();
+    if (now - lastLoopJumpRef.current < 250) {
+      return;
+    }
+    lastLoopJumpRef.current = now;
+    const target = Math.max(0, targetMs);
+    element.currentTime = target / 1000;
+    setCurrentMs(target);
+  }
+
+  /** 应用循环模式：写偏好、维护媒体元素 loop、处理留白与 A-B 起点对齐。 */
+  function applyLoopMode(next: LoopMode, announce = true) {
+    const wasHolding = cancelHold();
+    const element = videoRef.current;
+    setLoopMode(next);
+    loopModeRef.current = next;
+    void prefApi.set("playback.loop_mode", next).catch(() => {});
+
+    // 从单句留白里退出时继续播，避免停在句末不动。
+    if (wasHolding && element && next !== "sentence") {
+      void element.play().catch(() => {});
+    }
+
+    const a = abARef.current;
+    const b = abBRef.current;
+    if (next === "ab" && element && a != null && b != null && b > a) {
+      const ms = element.currentTime * 1000;
+      if (ms < a || ms >= b) {
+        loopJump(a);
+      }
+    }
+
+    if (next === "sentence" && element) {
+      // 进入单句循环时锁定当前句，之后只随用户的跳转改变。
+      const index = findCueIndexAt(
+        cuesRef.current,
+        Math.round(element.currentTime * 1000),
+        offsetRef.current,
+      );
+      sentenceIndexRef.current = index;
+    }
+
+    if (announce) {
+      let sub = LOOP_HINT[next];
+      if (next === "sentence" && cuesRef.current.length === 0) {
+        sub = "这个素材还没有字幕句，先加载字幕";
+      }
+      if (next === "ab" && (a == null || b == null)) {
+        sub = "先按 A 设起点、B 设终点";
+      }
+      showFlash("info", LOOP_LABEL[next], sub);
+    }
+  }
+
+  function cycleLoopMode() {
+    applyLoopMode(nextLoopMode(loopModeRef.current));
+  }
+
+  /** 设 A 点：自动吸附最近的句子边界；落在旧 B 之后时清掉旧 B。 */
+  function setPointA() {
+    const element = videoRef.current;
+    if (!element) {
+      return;
+    }
+    const raw = Math.round(element.currentTime * 1000);
+    const snapped = snapToCueBoundary(cuesRef.current, raw, offsetRef.current);
+    const value = Math.max(0, snapped.ms);
+    let note =
+      snapped.edge === "start"
+        ? "已吸附到句首"
+        : snapped.edge === "end"
+          ? "已吸附到句尾"
+          : undefined;
+
+    const b = abBRef.current;
+    if (b != null && value >= b) {
+      setAbB(null);
+      abBRef.current = null;
+      // B 点作废后区间不完整，先退回不循环，等重新设 B 再自动开启。
+      if (loopModeRef.current === "ab") {
+        applyLoopMode("none", false);
+      }
+      note = "原 B 点在 A 之前，已清除，请重新设 B";
+    }
+
+    setAbA(value);
+    abARef.current = value;
+
+    if (abBRef.current != null && abBRef.current > value) {
+      applyLoopMode("ab", false);
+      showFlash("info", `A 点 ${formatTime(value)}`, note ?? "A-B 循环已开启");
+      return;
+    }
+    showFlash("info", `A 点 ${formatTime(value)}`, note ?? "再按 B 设终点");
+  }
+
+  /** 设 B 点：必须晚于 A；设完即进入 A-B 循环。 */
+  function setPointB() {
+    const element = videoRef.current;
+    if (!element) {
+      return;
+    }
+    const a = abARef.current;
+    if (a == null) {
+      showFlash("warn", "请先设 A 点", "按 A 记录区间起点");
+      return;
+    }
+    const raw = Math.round(element.currentTime * 1000);
+    const snapped = snapToCueBoundary(cuesRef.current, raw, offsetRef.current);
+    if (snapped.ms <= a) {
+      showFlash("warn", "B 点需在 A 点之后", `A 点在 ${formatTime(a)}`);
+      return;
+    }
+    setAbB(snapped.ms);
+    abBRef.current = snapped.ms;
+    applyLoopMode("ab", false);
+    const note =
+      snapped.edge === "start"
+        ? "已吸附到句首"
+        : snapped.edge === "end"
+          ? "已吸附到句尾"
+          : undefined;
+    showFlash("info", `B 点 ${formatTime(snapped.ms)}`, note ?? "A-B 循环已开启");
+  }
+
+  /** 清除 A/B 两点；若正在 A-B 循环则退回不循环。 */
+  function clearAB() {
+    if (abARef.current == null && abBRef.current == null) {
+      return;
+    }
+    setAbA(null);
+    setAbB(null);
+    abARef.current = null;
+    abBRef.current = null;
+    if (loopModeRef.current === "ab") {
+      applyLoopMode("none", false);
+    }
+    showFlash("info", "已清除 A-B 区间", "恢复整段连续播放");
   }
 
   /** 画面字幕整体开关：只影响画面，右侧时间轴与高亮保持原样。 */
@@ -900,6 +1290,10 @@ export function PlayerPage({ id }: PlayerPageProps) {
     const element = videoRef.current;
     const media = rowRef.current;
     if (!element || !media || !rememberRef.current) {
+      return;
+    }
+    // 单句循环的句末留白是程序暂停，不当作一次真实停止写进度。
+    if (holdActiveRef.current) {
       return;
     }
     const ms = Math.round(element.currentTime * 1000);
@@ -1042,6 +1436,18 @@ export function PlayerPage({ id }: PlayerPageProps) {
       ? Math.min(100, Math.max(0, (bufferedMs / totalMs) * 100))
       : 0;
 
+  // A-B 区间在进度条上的位置；两点齐备且顺序正确才高亮。
+  const abReady = abA != null && abB != null && abB > abA;
+  const abLeftPct =
+    abReady && totalMs > 0
+      ? Math.min(100, Math.max(0, (abA! / totalMs) * 100))
+      : 0;
+  const abWidthPct =
+    abReady && totalMs > 0
+      ? Math.min(100 - abLeftPct, ((abB! - abA!) / totalMs) * 100)
+      : 0;
+  const cuesReady = cues.length > 0;
+
   return (
     <div
       className={`player-page${resizing ? " is-resizing" : ""}${
@@ -1090,11 +1496,19 @@ export function PlayerPage({ id }: PlayerPageProps) {
                 onClick={togglePlay}
                 onPlay={() => setPlaying(true)}
                 onPause={() => {
+                  // 单句留白是程序暂停：界面保持「播放中」，也不写进度。
+                  if (holdActiveRef.current) {
+                    return;
+                  }
                   setPlaying(false);
                   saveProgress(true);
                 }}
                 onTimeUpdate={(event) => {
                   const element = event.currentTarget;
+                  // 留白期间冻结时间与高亮，避免句子跳到下一句、切换闪烁。
+                  if (holdActiveRef.current) {
+                    return;
+                  }
                   const nowMs = element.currentTime * 1000;
                   setCurrentMs(nowMs);
                   // 高亮只在句子真正切换时改状态，避免每帧重渲染字幕列表。
@@ -1135,6 +1549,7 @@ export function PlayerPage({ id }: PlayerPageProps) {
                     element.currentTime = resumeAt / 1000;
                     setCurrentMs(resumeAt);
                     lastWriteRef.current = resumeAt;
+                    syncSentenceTarget(resumeAt);
                     void element.play().catch(() => {});
                     return;
                   }
@@ -1154,10 +1569,30 @@ export function PlayerPage({ id }: PlayerPageProps) {
                     element.currentTime = target / 1000;
                     setCurrentMs(target);
                     lastWriteRef.current = target;
+                    syncSentenceTarget(target);
                   }
                 }}
                 onError={(event) => handleMediaError(event.currentTarget)}
-                onEnded={() => setPlaying(false)}
+                onEnded={(event) => {
+                  setPlaying(false);
+                  // 素材本身就在循环区间内结束（例如 B 点贴到片尾）时手动回起点。
+                  const element = event.currentTarget;
+                  const mode = loopModeRef.current;
+                  const target =
+                    mode === "sentence"
+                      ? cuesRef.current[sentenceIndexRef.current]?.startMs
+                      : mode === "ab"
+                        ? abARef.current
+                        : null;
+                  if (target != null) {
+                    element.currentTime = Math.max(
+                      0,
+                      mode === "sentence" ? target + offsetRef.current : target,
+                    ) / 1000;
+                    setCurrentMs(element.currentTime * 1000);
+                    void element.play().catch(() => {});
+                  }
+                }}
                 onWaiting={() => setBuffering(true)}
                 onPlaying={() => {
                   setBuffering(false);
@@ -1183,6 +1618,18 @@ export function PlayerPage({ id }: PlayerPageProps) {
 
               {/* 画面下方当前句：与右侧高亮共用同一个当前句序号，偏移接入后自动同步 */}
               <StageCaption text={captionText} size={captionSize} />
+
+              {/* 循环模式 / A-B 设置的非阻断浮层，1.5s 自动消失 */}
+              {flash && (
+                <div
+                  key={flash.id}
+                  className={`loop-flash is-${flash.tone}`}
+                  role="status"
+                >
+                  <strong>{flash.text}</strong>
+                  {flash.sub && <span>{flash.sub}</span>}
+                </div>
+              )}
 
               {showFormatHint && !lost && (
                 <div className="stage-banner" role="status">
@@ -1326,6 +1773,18 @@ export function PlayerPage({ id }: PlayerPageProps) {
                   style={{ width: `${bufferedPct}%` }}
                 />
                 <span className="fill" style={{ width: `${shownPct}%` }} />
+                {abReady && (
+                  <span
+                    className="ab-block"
+                    style={{
+                      left: `${abLeftPct}%`,
+                      width: `${abWidthPct}%`,
+                    }}
+                  >
+                    <i className="ab-flag ab-flag--a">A</i>
+                    <i className="ab-flag ab-flag--b">B</i>
+                  </span>
+                )}
                 <span className="knob" style={{ left: `${shownPct}%` }} />
               </div>
 
@@ -1340,26 +1799,126 @@ export function PlayerPage({ id }: PlayerPageProps) {
             </div>
 
             <div className="console-row">
-              <button
-                type="button"
-                className="console-play"
-                title={playing ? "暂停" : "播放"}
-                onClick={togglePlay}
-              >
-                {playing ? <Pause size={16} /> : <Play size={16} />}
-              </button>
+              <div className="console-transport">
+                <Tooltip
+                  content={
+                    cuesReady
+                      ? "上一句（↑）"
+                      : "这个素材没有字幕句，上下句跳转不可用"
+                  }
+                >
+                  <button
+                    type="button"
+                    className="console-icon"
+                    aria-label="上一句"
+                    title={
+                      cuesReady ? "上一句（↑）" : "这个素材没有字幕句，上下句不可用"
+                    }
+                    disabled={!cuesReady}
+                    onClick={() => jumpCue(-1)}
+                  >
+                    <SkipBack size={15} />
+                  </button>
+                </Tooltip>
+
+                <button
+                  type="button"
+                  className="console-play"
+                  title={playing ? "暂停" : "播放"}
+                  onClick={togglePlay}
+                >
+                  {playing ? <Pause size={16} /> : <Play size={16} />}
+                </button>
+
+                <Tooltip
+                  content={
+                    cuesReady
+                      ? "下一句（↓）"
+                      : "这个素材没有字幕句，上下句跳转不可用"
+                  }
+                >
+                  <button
+                    type="button"
+                    className="console-icon"
+                    aria-label="下一句"
+                    title={
+                      cuesReady ? "下一句（↓）" : "这个素材没有字幕句，上下句不可用"
+                    }
+                    disabled={!cuesReady}
+                    onClick={() => jumpCue(1)}
+                  >
+                    <SkipForward size={15} />
+                  </button>
+                </Tooltip>
+              </div>
 
               <span className="console-time">
                 {formatTime(shownMs)} / {formatTime(durationMs)}
               </span>
 
-              {buffering && <span className="console-note">缓冲中…</span>}
-              {speed !== 1 && (
-                <span className="console-note">{speed.toFixed(2)}×</span>
+              {(abA != null || abB != null) && (
+                <span className="ab-readout" aria-label="循环区间">
+                  <span className="ab-readout-label">A-B</span>
+                  <span className={`ab-chip${abA != null ? " is-set" : ""}`}>
+                    A {abA != null ? formatTime(abA) : "—"}
+                  </span>
+                  <span className={`ab-chip${abB != null ? " is-set" : ""}`}>
+                    B {abB != null ? formatTime(abB) : "—"}
+                  </span>
+                </span>
               )}
-              {loopAll && <span className="console-note">整段循环</span>}
+
+              {buffering && <span className="console-note">缓冲中…</span>}
 
               <span className="console-spacer" />
+
+              <button
+                type="button"
+                className={`loop-btn${loopMode !== "none" ? " is-on" : ""}`}
+                title={`循环模式：${LOOP_LABEL[loopMode]}（L 切换）`}
+                aria-label={`循环模式：${LOOP_LABEL[loopMode]}`}
+                onClick={cycleLoopMode}
+              >
+                {loopMode === "sentence" ? (
+                  <Repeat1 size={15} />
+                ) : loopMode === "ab" ? (
+                  <ArrowLeftRight size={15} />
+                ) : (
+                  <Repeat size={15} />
+                )}
+                <span>{LOOP_LABEL[loopMode]}</span>
+                <kbd>L</kbd>
+              </button>
+
+              <div className="ab-group">
+                <button
+                  type="button"
+                  className={`ab-btn${abA != null ? " is-set" : ""}`}
+                  title="设 A 点（A，自动吸附句子边界）"
+                  onClick={setPointA}
+                >
+                  设 A
+                </button>
+                <button
+                  type="button"
+                  className={`ab-btn${abB != null ? " is-set" : ""}`}
+                  title="设 B 点（B，自动吸附句子边界）"
+                  onClick={setPointB}
+                >
+                  设 B
+                </button>
+                <button
+                  type="button"
+                  className="ab-btn ab-btn--clear"
+                  title="清除 A-B 区间（X）"
+                  disabled={abA == null && abB == null}
+                  onClick={clearAB}
+                >
+                  清除
+                </button>
+              </div>
+
+              <SpeedControl speed={speed} onChange={setPlaybackSpeed} />
 
               <div className="volume">
                 <button

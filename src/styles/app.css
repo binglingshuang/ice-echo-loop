@@ -740,9 +740,159 @@ h1 {
 
 .console-row {
   display: flex;
+  flex-wrap: wrap;
   gap: var(--space-3);
+  row-gap: 6px;
   align-items: center;
   min-width: 0;
+}
+
+/* 播放键两侧的上下句按钮 */
+.console-transport {
+  display: flex;
+  flex: 0 0 auto;
+  gap: 2px;
+  align-items: center;
+}
+
+/* 循环模式按钮：四态共用一枚按钮，图标与文案随模式切换 */
+.loop-btn {
+  display: flex;
+  flex: 0 0 auto;
+  gap: 5px;
+  align-items: center;
+  height: 28px;
+  padding: 0 8px;
+  border: 1px solid var(--line);
+  border-radius: 7px;
+  background: var(--control-bg);
+  color: var(--text-2);
+  font-size: var(--font-sm);
+  white-space: nowrap;
+}
+
+.loop-btn:hover {
+  background: var(--control-bg-hover);
+  color: var(--text);
+}
+
+.loop-btn.is-on {
+  border-color: var(--accent);
+  background: var(--accent-soft);
+  color: var(--accent-text);
+}
+
+.loop-btn kbd {
+  padding: 0 3px;
+  border: 1px solid var(--line);
+  border-radius: 3px;
+  color: var(--muted);
+  font-family: inherit;
+  font-size: 9px;
+  line-height: 12px;
+}
+
+/* A-B 区间读数与设点按钮 */
+.ab-readout {
+  display: flex;
+  flex: 0 0 auto;
+  gap: 5px;
+  align-items: center;
+  color: var(--muted);
+  font-size: var(--font-xs);
+  white-space: nowrap;
+}
+
+.ab-readout-label {
+  letter-spacing: 0.04em;
+}
+
+.ab-chip {
+  padding: 1px 6px;
+  border: 1px solid var(--line);
+  border-radius: var(--radius-pill);
+  background: var(--control-bg);
+  font-variant-numeric: tabular-nums;
+}
+
+.ab-chip.is-set {
+  border-color: rgba(56, 189, 248, 0.4);
+  background: rgba(56, 189, 248, 0.1);
+  color: var(--accent-text);
+}
+
+.ab-group {
+  display: flex;
+  flex: 0 0 auto;
+  gap: 3px;
+  align-items: center;
+}
+
+.ab-btn {
+  height: 26px;
+  padding: 0 8px;
+  border: 1px solid var(--line);
+  border-radius: 6px;
+  background: transparent;
+  color: var(--text-2);
+  font-size: var(--font-sm);
+  white-space: nowrap;
+}
+
+.ab-btn:hover:not(:disabled) {
+  background: var(--hover-bg);
+  color: var(--text);
+}
+
+.ab-btn.is-set {
+  border-color: rgba(56, 189, 248, 0.45);
+  background: rgba(56, 189, 248, 0.1);
+  color: var(--accent-text);
+}
+
+.ab-btn--clear {
+  color: var(--muted);
+}
+
+.ab-btn--clear:hover:not(:disabled) {
+  border-color: var(--err-border);
+  color: var(--err-text);
+}
+
+.ab-btn:disabled {
+  opacity: 0.4;
+  cursor: not-allowed;
+}
+
+/* 进度条上的 A-B 高亮与 A / B 标记 */
+.rail .ab-block {
+  position: absolute;
+  top: 0;
+  bottom: 0;
+  border-radius: 2px;
+  background: rgba(56, 189, 248, 0.22);
+  box-shadow:
+    inset 1px 0 0 rgba(56, 189, 248, 0.75),
+    inset -1px 0 0 rgba(56, 189, 248, 0.75);
+}
+
+.ab-flag {
+  position: absolute;
+  top: -11px;
+  color: var(--accent-2);
+  font-size: 8.5px;
+  font-style: normal;
+  font-weight: 600;
+  line-height: 10px;
+  letter-spacing: 0.02em;
+}
+
+.ab-flag--a {
+  left: -2px;
+}
+
+.ab-flag--b {
+  right: -2px;
 }
 
 .console-play {
@@ -844,6 +994,190 @@ h1 {
   height: 16px;
   accent-color: var(--accent);
   cursor: pointer;
+}
+
+/* 倍速：触发按钮 + 弹层（11 档预设 + 0.05 微调） */
+.ctl-pop {
+  position: relative;
+  display: flex;
+  flex: 0 0 auto;
+}
+
+.ctl-trigger {
+  height: 28px;
+  min-width: 52px;
+  padding: 0 8px;
+  border: 1px solid var(--line);
+  border-radius: 7px;
+  background: var(--control-bg);
+  color: var(--text-2);
+  font-size: var(--font-sm);
+  font-variant-numeric: tabular-nums;
+  line-height: 1;
+}
+
+.ctl-trigger:hover,
+.ctl-trigger.is-open {
+  background: var(--control-bg-hover);
+  color: var(--text);
+}
+
+.ctl-trigger.is-active {
+  border-color: var(--accent);
+  background: var(--accent-soft);
+  color: var(--accent-text);
+}
+
+.speed-pop {
+  position: absolute;
+  right: 0;
+  bottom: calc(100% + 10px);
+  z-index: 40;
+  width: 252px;
+  padding: 12px;
+  border: 1px solid var(--line);
+  border-radius: var(--radius-lg);
+  background: var(--elev);
+  box-shadow: var(--shadow-2);
+}
+
+.pop-head {
+  display: flex;
+  align-items: baseline;
+  justify-content: space-between;
+  margin-bottom: 8px;
+  color: var(--muted);
+  font-size: var(--font-sm);
+}
+
+.pop-value {
+  color: var(--text);
+  font-size: var(--font-lg);
+  font-variant-numeric: tabular-nums;
+}
+
+.pop-row {
+  display: flex;
+  gap: 8px;
+  align-items: center;
+  margin-bottom: 10px;
+}
+
+.round-btn {
+  display: grid;
+  flex: 0 0 auto;
+  width: 24px;
+  height: 24px;
+  border: 1px solid var(--line);
+  border-radius: 50%;
+  background: var(--control-bg);
+  color: var(--text-2);
+  place-items: center;
+}
+
+.round-btn:hover {
+  background: var(--control-bg-hover);
+  color: var(--text);
+}
+
+.speed-range {
+  flex: 1;
+  min-width: 0;
+  height: 16px;
+  accent-color: var(--accent);
+  cursor: pointer;
+}
+
+.pop-chips {
+  display: grid;
+  grid-template-columns: repeat(4, minmax(0, 1fr));
+  gap: 4px;
+}
+
+.pop-chips button {
+  height: 24px;
+  border: 1px solid var(--line);
+  border-radius: 5px;
+  background: transparent;
+  color: var(--text-2);
+  font-size: var(--font-xs);
+  font-variant-numeric: tabular-nums;
+}
+
+.pop-chips button:hover {
+  background: var(--hover-bg);
+  color: var(--text);
+}
+
+.pop-chips button.is-on {
+  border-color: var(--accent);
+  background: var(--accent-soft);
+  color: var(--accent-text);
+}
+
+.pop-note {
+  margin: 9px 0 0;
+  color: var(--muted);
+  font-size: var(--font-xs);
+  line-height: 1.5;
+}
+
+/* 循环 / A-B 的非阻断浮层：1.5s 后自动淡出，不挡点击 */
+.loop-flash {
+  position: absolute;
+  top: 14px;
+  left: 50%;
+  z-index: 6;
+  display: flex;
+  flex-direction: column;
+  gap: 1px;
+  align-items: center;
+  padding: 7px 14px;
+  border: 1px solid var(--line);
+  border-radius: var(--radius-pill);
+  background: rgba(8, 10, 14, 0.82);
+  box-shadow: 0 10px 26px rgba(0, 0, 0, 0.4);
+  color: #e8eaf0;
+  pointer-events: none;
+  transform: translateX(-50%);
+  animation: loop-flash 1.5s ease forwards;
+  backdrop-filter: blur(6px);
+}
+
+.loop-flash strong {
+  font-size: 12.5px;
+  font-weight: 600;
+}
+
+.loop-flash span {
+  color: rgba(232, 234, 240, 0.62);
+  font-size: var(--font-xs);
+  white-space: nowrap;
+}
+
+.loop-flash.is-warn {
+  border-color: rgba(245, 158, 11, 0.45);
+  color: #fcd34d;
+}
+
+.loop-flash.is-warn span {
+  color: rgba(252, 211, 77, 0.7);
+}
+
+@keyframes loop-flash {
+  0% {
+    opacity: 0;
+    transform: translate(-50%, -6px);
+  }
+  12%,
+  78% {
+    opacity: 1;
+    transform: translate(-50%, 0);
+  }
+  100% {
+    opacity: 0;
+    transform: translate(-50%, -4px);
+  }
 }
 
 /* 分隔条：拖动调整字幕栏宽度 */
