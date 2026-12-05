@@ -93,4 +93,8 @@ pub struct StorageInfo {
     pub data_dir: String,
     pub media_dir: String,
     pub cache_dir: String,
+    /// 安装默认的数据目录，供「恢复默认目录」使用。
+    pub default_data_dir: String,
+    /// 当前是否在用自定义目录。
+    pub is_custom_dir: bool,
 }

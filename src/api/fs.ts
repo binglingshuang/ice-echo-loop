@@ -9,4 +9,10 @@ export const fsApi = {
   clearCache: () => call<number>("cache_clear"),
   /** 用资源管理器打开应用数据目录。 */
   openDataDir: () => call<void>("fs_open_data_dir"),
+  /** 切换数据目录（切换后为全新空数据，需重启生效）。 */
+  setDataDir: (path: string) => call<void>("storage_set_dir", { path }),
+  /** 恢复默认数据目录，同样从空数据重新开始。 */
+  resetDataDir: () => call<void>("storage_reset_dir"),
+  /** 重启应用，让新的数据目录生效。 */
+  restartApp: () => call<void>("app_restart"),
 };

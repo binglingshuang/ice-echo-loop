@@ -70,4 +70,8 @@ export interface StorageInfo {
   dataDir: string;
   mediaDir: string;
   cacheDir: string;
+  /** 安装默认的数据目录，用于「恢复默认」提示。 */
+  defaultDataDir: string;
+  /** 当前是否已切到自定义目录。 */
+  isCustomDir: boolean;
 }

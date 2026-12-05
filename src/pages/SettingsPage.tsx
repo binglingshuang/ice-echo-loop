@@ -1,4 +1,5 @@
 import { useEffect, useRef, useState } from "react";
+import { open } from "@tauri-apps/plugin-dialog";
 import {
   Captions,
   Copy,
@@ -157,8 +158,10 @@ export function SettingsPage() {
   const sectionRefs = useRef<Partial<Record<SectionId, HTMLElement | null>>>({});
 
   const [storage, setStorage] = useState<StorageInfo | null>(null);
-  const [busy, setBusy] = useState<"cache" | "reset" | null>(null);
+  const [busy, setBusy] = useState<"cache" | "reset" | "datadir" | null>(null);
   const [confirm, setConfirm] = useState<"cache" | "reset" | null>(null);
+  /** 已选好、等待二次确认的新数据目录。 */
+  const [pendingDataDir, setPendingDataDir] = useState<string | null>(null);
 
   function registerSection(id: SectionId, node: HTMLElement | null) {
     sectionRefs.current[id] = node;
@@ -244,6 +247,48 @@ export function SettingsPage() {
       toast.success("数据目录路径已复制");
     } catch {
       toast.error("复制失败，请手动选择路径复制");
+    }
+  }
+
+  /** 去掉末尾分隔符并统一大小写，只用于「是否同一个目录」的前端粗判。 */
+  function normalizePath(path: string): string {
+    return path.replace(/\//g, "\\").replace(/\\+$/, "").toLowerCase();
+  }
+
+  async function pickDataDir() {
+    try {
+      const picked = await open({
+        directory: true,
+        multiple: false,
+        title: "选择新的数据目录",
+      });
+      if (typeof picked !== "string" || picked.length === 0) {
+        return;
+      }
+      if (storage && normalizePath(picked) === normalizePath(storage.dataDir)) {
+        toast.info("这已经是当前数据目录");
+        return;
+      }
+      setPendingDataDir(picked);
+    } catch {
+      toast.error("无法打开目录选择框，请稍后重试");
+    }
+  }
+
+  async function applyDataDir() {
+    const target = pendingDataDir;
+    if (!target) {
+      return;
+    }
+    setBusy("datadir");
+    try {
+      await fsApi.setDataDir(target);
+      toast.success("数据目录已切换，正在重启应用…");
+      await fsApi.restartApp();
+    } catch {
+      // 错误提示已由 api 层统一弹出。
+      setBusy(null);
+      setPendingDataDir(null);
     }
   }
 
@@ -488,6 +533,28 @@ export function SettingsPage() {
               </Button>
             </Row>
 
+            <Row
+              name="切换数据目录"
+              desc="可把数据放到空间更大的盘。切换后从空数据重新开始：素材、字幕绑定、播放进度与偏好全部清零，应用自动重启。"
+            >
+              <Button
+                icon={<FolderOpen size={14} />}
+                disabled={!storage || busy === "datadir"}
+                onClick={() => void pickDataDir()}
+              >
+                更改目录
+              </Button>
+              {storage?.isCustomDir && (
+                <Button
+                  icon={<RotateCcw size={14} />}
+                  disabled={busy === "datadir"}
+                  onClick={() => setPendingDataDir(storage.defaultDataDir)}
+                >
+                  恢复默认
+                </Button>
+              )}
+            </Row>
+
             <div className="set-notice">
               <ShieldCheck size={15} />
               <span>
@@ -582,6 +649,22 @@ export function SettingsPage() {
           tone="danger"
           onCancel={() => setConfirm(null)}
           onConfirm={() => void doResetPrefs()}
+        />
+      )}
+
+      {pendingDataDir && (
+        <ConfirmDialog
+          open
+          title="切换数据目录？"
+          description={`新目录：${pendingDataDir}。切换后会从空数据重新开始——素材库、字幕绑定、播放进度与偏好全部清零，应用随后自动重启。若目标目录里已有 EchoLoop 的旧数据（echoloop.db / media / cache），会先删除；当前目录里的文件不会被自动删除，需要时可手动清理。`}
+          confirmText={busy === "datadir" ? "正在切换…" : "切换并重启"}
+          tone="danger"
+          onCancel={() => {
+            if (busy !== "datadir") {
+              setPendingDataDir(null);
+            }
+          }}
+          onConfirm={() => void applyDataDir()}
         />
       )}
     </div>

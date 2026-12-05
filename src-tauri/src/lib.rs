@@ -41,6 +41,11 @@ pub fn run() {
         .plugin(tauri_plugin_fs::init())
         .setup(|app| {
             let db = db::init(app.handle())?;
+            // 数据目录可以切到自定义位置（D-46），资源协议的范围要跟着放行，
+            // 否则换盘后播放器拿不到素材副本。
+            if let Err(error) = app.asset_protocol_scope().allow_directory(db.media_dir(), true) {
+                eprintln!("[asset-scope] 放行素材目录失败：{error}");
+            }
             // 启动时先做一次副本校验，缺失的素材在首屏就是红标。
             if let Ok(guard) = db.conn.lock() {
                 if let Err(error) = commands::refresh_missing(&guard, &db.root) {
@@ -141,6 +146,9 @@ pub fn run() {
             commands::storage_info,
             commands::cache_clear,
             commands::fs_open_data_dir,
+            commands::storage_set_dir,
+            commands::storage_reset_dir,
+            commands::app_restart,
             import::import_start,
             import::import_cancel,
         ])

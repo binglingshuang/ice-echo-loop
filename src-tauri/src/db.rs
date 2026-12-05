@@ -1,10 +1,14 @@
 //! 数据层：SQLite 建库、幂等迁移、默认偏好与数据目录初始化。
 //!
-//! 数据库固定落在 `<appDataDir>/echoloop.db`，素材副本目录为 `<appDataDir>/media/`，
-//! 缓存目录为 `<appDataDir>/cache/`。迁移以 `PRAGMA user_version` 驱动，可重复执行。
+//! 数据根目录默认是 `<appDataDir>`，可在设置里改到别的目录（D-46）：指针文件
+//! `<appDataDir>/location.json` 记录自定义位置，读不到或不可写时回退默认目录。
+//! 数据库落在 `<root>/echoloop.db`，素材副本目录为 `<root>/media/`，缓存目录为
+//! `<root>/cache/`。迁移以 `PRAGMA user_version` 驱动，可重复执行。
 
 use rusqlite::{Connection, OptionalExtension};
+use serde::{Deserialize, Serialize};
 use std::fs;
+use std::io;
 use std::path::{Path, PathBuf};
 use std::sync::Mutex;
 use std::time::{SystemTime, UNIX_EPOCH};
@@ -12,6 +16,17 @@ use tauri::{AppHandle, Manager};
 
 /// 当前数据库结构版本，写入 `PRAGMA user_version`。
 pub const SCHEMA_VERSION: i64 = 3;
+
+/// 自定义数据目录指针文件，固定放在默认应用数据目录下，
+/// 这样即使数据搬到别的盘，下次启动也知道去哪儿找。
+const LOCATION_FILE: &str = "location.json";
+
+/// 指针文件内容：`{ "dataDir": "D:\\EchoLoopData" }`。
+#[derive(Debug, Serialize, Deserialize)]
+struct LocationRecord {
+    #[serde(rename = "dataDir")]
+    data_dir: String,
+}
 
 /// 第一个版本的全部表与索引。
 const SCHEMA_V1: &str = r#"
@@ -98,7 +113,10 @@ const DEFAULT_PREFERENCES: &[(&str, &str)] = &[
 #[allow(dead_code)] // 命令层（D-03）接入后使用
 pub struct Db {
     pub conn: Mutex<Connection>,
+    /// 当前生效的数据根目录。
     pub root: PathBuf,
+    /// 安装默认的数据目录（`<appDataDir>`），用于「恢复默认」与判断是否自定义。
+    pub default_root: PathBuf,
 }
 
 #[allow(dead_code)] // 命令层（D-03）接入后使用
@@ -110,6 +128,56 @@ impl Db {
     pub fn media_dir(&self) -> PathBuf {
         self.root.join("media")
     }
+
+    /// 是否已切换到自定义目录。
+    pub fn is_custom_dir(&self) -> bool {
+        !same_path(&self.root, &self.default_root)
+    }
+}
+
+/// 比较两个路径是否指向同一目录；Windows 下盘符与大小写不敏感，
+/// 能规范化就规范化，失败时退回字面比较。
+pub fn same_path(a: &Path, b: &Path) -> bool {
+    let left = fs::canonicalize(a).unwrap_or_else(|_| a.to_path_buf());
+    let right = fs::canonicalize(b).unwrap_or_else(|_| b.to_path_buf());
+    if cfg!(windows) {
+        left.to_string_lossy()
+            .eq_ignore_ascii_case(&right.to_string_lossy())
+    } else {
+        left == right
+    }
+}
+
+/// 写一个临时文件确认目录可写；失败即认为该目录不可用。
+pub fn probe_writable(dir: &Path) -> io::Result<()> {
+    let probe = dir.join(".echoloop-write-test");
+    fs::write(&probe, b"echo-loop")?;
+    let _ = fs::remove_file(&probe);
+    Ok(())
+}
+
+/// 读取指针文件里的自定义数据目录；文件缺失或格式非法时返回 `None`。
+pub fn read_location(default_root: &Path) -> Option<PathBuf> {
+    let raw = fs::read_to_string(default_root.join(LOCATION_FILE)).ok()?;
+    let record: LocationRecord = serde_json::from_str(&raw).ok()?;
+    let trimmed = record.data_dir.trim();
+    if trimmed.is_empty() {
+        return None;
+    }
+    Some(PathBuf::from(trimmed))
+}
+
+/// 把自定义数据目录写进指针文件（始终写在默认应用数据目录下）。
+pub fn save_location(default_root: &Path, target: &Path) -> Result<(), Box<dyn std::error::Error>> {
+    fs::create_dir_all(default_root)?;
+    let record = LocationRecord {
+        data_dir: target.display().to_string(),
+    };
+    fs::write(
+        default_root.join(LOCATION_FILE),
+        serde_json::to_string_pretty(&record)?,
+    )?;
+    Ok(())
 }
 
 /// 打开（或创建）数据库并执行迁移。
@@ -201,9 +269,26 @@ pub fn now_ms() -> i64 {
         .unwrap_or(0)
 }
 
-/// 应用启动时调用：创建数据目录、打开数据库、返回可托管状态。
+/// 应用启动时调用：确定数据根目录、创建子目录、打开数据库、返回可托管状态。
 pub fn init(app: &AppHandle) -> Result<Db, Box<dyn std::error::Error>> {
-    let root = app.path().app_data_dir()?;
+    let default_root = app.path().app_data_dir()?;
+    fs::create_dir_all(&default_root)?;
+
+    // 指针指向的目录可能被删、被移到别的盘或只读，任何一步失败都回退默认目录，
+    // 保证应用一定能启动；指针文件保留，接回那块盘后下次启动仍会用它。
+    let mut root = default_root.clone();
+    if let Some(custom) = read_location(&default_root) {
+        if !same_path(&custom, &default_root) {
+            match fs::create_dir_all(&custom).and_then(|_| probe_writable(&custom)) {
+                Ok(()) => root = custom,
+                Err(error) => eprintln!(
+                    "[data-dir] 自定义目录不可用，回退默认目录 {}：{error}",
+                    custom.display()
+                ),
+            }
+        }
+    }
+
     fs::create_dir_all(root.join("media"))?;
     fs::create_dir_all(root.join("cache"))?;
 
@@ -211,6 +296,7 @@ pub fn init(app: &AppHandle) -> Result<Db, Box<dyn std::error::Error>> {
     Ok(Db {
         conn: Mutex::new(conn),
         root,
+        default_root,
     })
 }
 
@@ -392,6 +478,42 @@ mod tests {
         // 重置偏好不应清掉窗口位置，两者是不同表。
         reset_preferences(&conn).unwrap();
         assert!(load_window_state(&conn).unwrap().is_some());
+    }
+
+    #[test]
+    fn location_pointer_round_trip_and_bad_file_fallback() {
+        let dir = std::env::temp_dir().join(format!(
+            "echoloop-loc-{}-{:?}",
+            std::process::id(),
+            SystemTime::now()
+                .duration_since(UNIX_EPOCH)
+                .unwrap()
+                .as_nanos()
+        ));
+        fs::create_dir_all(&dir).unwrap();
+
+        // 首次启动没有指针文件，走默认目录。
+        assert!(read_location(&dir).is_none());
+
+        let target = dir.join("custom");
+        save_location(&dir, &target).unwrap();
+        assert_eq!(read_location(&dir).as_deref(), Some(target.as_path()));
+
+        // 指针文件损坏时回退默认目录，不让应用起不来。
+        fs::write(dir.join(LOCATION_FILE), "{ broken").unwrap();
+        assert!(read_location(&dir).is_none());
+
+        drop(fs::remove_dir_all(&dir));
+    }
+
+    #[test]
+    fn same_path_ignores_trailing_separator_and_case() {
+        let dir = std::env::temp_dir();
+        assert!(same_path(&dir, &dir));
+        let with_sep = PathBuf::from(format!("{}{}", dir.display(), std::path::MAIN_SEPARATOR));
+        assert!(same_path(&dir, &with_sep));
+        let upper = PathBuf::from(dir.display().to_string().to_uppercase());
+        assert_eq!(same_path(&dir, &upper), cfg!(windows));
     }
 
     #[test]

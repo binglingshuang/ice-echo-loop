@@ -858,7 +858,110 @@ pub fn storage_info(db: State<'_, Db>) -> Result<StorageInfo, AppError> {
         data_dir: db.root.display().to_string(),
         media_dir: db.media_dir().display().to_string(),
         cache_dir: db.root.join("cache").display().to_string(),
+        default_data_dir: db.default_root.display().to_string(),
+        is_custom_dir: db.is_custom_dir(),
     })
+}
+
+// ---------- 数据目录切换（D-46） ----------
+
+/// 清掉目标目录里本应用的旧数据，让切换后是「全新开始」。
+///
+/// 只在目录里存在 `echoloop.db`（确认是本应用的数据目录）时才动
+/// `media/` 与 `cache/`，避免误删用户自己选了某个盘根目录时的同名文件夹。
+fn reset_data_dir(target: &Path) -> Result<(), AppError> {
+    if !target.join("echoloop.db").exists() {
+        return Ok(());
+    }
+
+    for name in ["echoloop.db", "echoloop.db-wal", "echoloop.db-shm"] {
+        let path = target.join(name);
+        if !path.exists() {
+            continue;
+        }
+        fs::remove_file(&path).map_err(|error| {
+            eprintln!("[data-dir] 删除旧数据库失败 {path:?}: {error}");
+            AppError::new("io_error", "旧数据文件被占用，无法清空这个目录")
+        })?;
+    }
+
+    for name in ["media", "cache"] {
+        let path = target.join(name);
+        if !path.exists() {
+            continue;
+        }
+        fs::remove_dir_all(&path).map_err(|error| {
+            eprintln!("[data-dir] 删除旧目录失败 {path:?}: {error}");
+            AppError::new("io_error", "旧数据文件被占用，无法清空这个目录")
+        })?;
+    }
+    Ok(())
+}
+
+/// 校验并准备新的数据目录：必须是绝对路径、可创建可写，且不含未清理的旧库。
+fn prepare_target(target: &Path, current: &Path) -> Result<(), AppError> {
+    if !target.is_absolute() {
+        return Err(AppError::invalid("数据目录必须是绝对路径"));
+    }
+    if db::same_path(target, current) {
+        return Err(AppError::invalid("这已经是当前数据目录"));
+    }
+
+    fs::create_dir_all(target).map_err(|error| {
+        eprintln!("[data-dir] 创建目录失败 {target:?}: {error}");
+        AppError::new("io_error", "无法创建或访问这个目录，请换一个位置")
+    })?;
+
+    if matches!(fs::metadata(target), Ok(meta) if !meta.is_dir()) {
+        return Err(AppError::invalid("请选择一个文件夹，而不是文件"));
+    }
+
+    db::probe_writable(target)
+        .map_err(|_| AppError::new("io_error", "这个目录没有写入权限，请换一个位置"))?;
+
+    reset_data_dir(target)
+}
+
+/// 切换数据目录：准备全新空目录 → 写指针文件。切换后需要重启应用生效。
+#[tauri::command]
+pub fn storage_set_dir(db: State<'_, Db>, path: String) -> Result<(), AppError> {
+    let trimmed = path.trim();
+    if trimmed.is_empty() {
+        return Err(AppError::invalid("请选择数据目录"));
+    }
+    let target = PathBuf::from(trimmed);
+
+    prepare_target(&target, &db.root)?;
+    db::save_location(&db.default_root, &target).map_err(|error| {
+        eprintln!("[data-dir] 写指针文件失败：{error}");
+        AppError::new("io_error", "无法保存数据目录设置，请检查磁盘空间")
+    })?;
+    Ok(())
+}
+
+/// 恢复默认数据目录（`<appDataDir>`），同样从空数据重新开始。
+#[tauri::command]
+pub fn storage_reset_dir(db: State<'_, Db>) -> Result<(), AppError> {
+    let target = db.default_root.clone();
+
+    prepare_target(&target, &db.root)?;
+    db::save_location(&db.default_root, &target).map_err(|error| {
+        eprintln!("[data-dir] 写指针文件失败：{error}");
+        AppError::new("io_error", "无法保存数据目录设置，请检查磁盘空间")
+    })?;
+    Ok(())
+}
+
+/// 稍后重启应用，让新的数据目录生效。
+#[tauri::command]
+pub fn app_restart(app: AppHandle) -> Result<(), AppError> {
+    let handle = app.clone();
+    std::thread::spawn(move || {
+        // 留一点时间把前端 toast 与已排队的偏好写入刷完。
+        std::thread::sleep(std::time::Duration::from_millis(400));
+        handle.restart();
+    });
+    Ok(())
 }
 
 /// 清空缓存目录（只删缓存文件，不动素材副本与数据库）。
@@ -1057,5 +1160,57 @@ mod tests {
 
         drop(conn);
         drop(fs::remove_dir_all(&root));
+    }
+
+    #[test]
+    fn prepare_target_rejects_relative_and_same_dir() {
+        let root = temp_dir("prepare-root");
+        fs::create_dir_all(root.join("media")).unwrap();
+
+        let relative = PathBuf::from("some/where");
+        assert!(prepare_target(&relative, &root).is_err(), "相对路径应被拒绝");
+
+        let error = prepare_target(&root, &root).unwrap_err();
+        assert!(error.message.contains("已经是当前数据目录"));
+
+        drop(fs::remove_dir_all(&root));
+    }
+
+    #[test]
+    fn prepare_target_creates_dir_and_wipes_old_app_data() {
+        let current = temp_dir("prepare-current");
+        let target = temp_dir("prepare-target");
+        fs::create_dir_all(target.join("media")).unwrap();
+        fs::write(target.join("media/a.mp4"), vec![1u8; 32]).unwrap();
+        fs::write(target.join("echoloop.db"), b"old").unwrap();
+        fs::write(target.join("echoloop.db-wal"), b"old").unwrap();
+        // 用户自己放的文件必须留着。
+        fs::write(target.join("notes.txt").as_path(), b"keep me").unwrap();
+
+        prepare_target(&target, &current).unwrap();
+
+        assert!(!target.join("echoloop.db").exists());
+        assert!(!target.join("echoloop.db-wal").exists());
+        assert!(!target.join("media").exists());
+        assert!(target.join("notes.txt").is_file(), "非本应用的文件不应被删除");
+        assert!(db::probe_writable(&target).is_ok());
+
+        drop(fs::remove_dir_all(&current));
+        drop(fs::remove_dir_all(&target));
+    }
+
+    #[test]
+    fn prepare_target_keeps_unrelated_dir_untouched() {
+        let current = temp_dir("prepare-plain-current");
+        let target = temp_dir("prepare-plain-target");
+        // 没有 echoloop.db 的目录里即使有同名 media 也不是本应用的数据。
+        fs::create_dir_all(target.join("media")).unwrap();
+        fs::write(target.join("media/song.mp3"), b"x").unwrap();
+
+        prepare_target(&target, &current).unwrap();
+        assert!(target.join("media/song.mp3").is_file());
+
+        drop(fs::remove_dir_all(&current));
+        drop(fs::remove_dir_all(&target));
     }
 }

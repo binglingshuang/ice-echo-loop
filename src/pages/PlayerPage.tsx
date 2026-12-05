@@ -126,6 +126,8 @@ export function PlayerPage({ id }: PlayerPageProps) {
   const [currentMs, setCurrentMs] = useState(0);
   const [durationMs, setDurationMs] = useState(0);
   const [failed, setFailed] = useState(false);
+  // 失败原因（MediaError 码 / play() 拒绝原因），失败占位里显示，便于定位。
+  const [failReason, setFailReason] = useState<string | null>(null);
   // 格式兼容性：`maybe` 先给黄色提示，真实解码失败后落成 `no` 并暂停尝试。
   const [playStatus, setPlayStatus] = useState<PlayStatus | null>(null);
   const [unsupported, setUnsupported] = useState(false);
@@ -381,6 +383,7 @@ export function PlayerPage({ id }: PlayerPageProps) {
     lastWriteRef.current = 0;
     setCopyState("checking");
     setFailed(false);
+    setFailReason(null);
     setSrc(null);
     setRow(null);
     setPlayStatus(null);
@@ -442,7 +445,7 @@ export function PlayerPage({ id }: PlayerPageProps) {
         return;
       }
       if (!resolved) {
-        setFailed(true);
+        failWith("无法解析播放地址（数据目录可能已变更）");
         setCopyState("ready");
         return;
       }
@@ -665,7 +668,7 @@ export function PlayerPage({ id }: PlayerPageProps) {
     sentenceIndexRef.current = cue.index;
     setActiveCue(cue.index);
     if (shouldPlay) {
-      void element.play().catch(() => setFailed(true));
+      void element.play().catch(handlePlayRejection);
     }
   }
 
@@ -760,7 +763,7 @@ export function PlayerPage({ id }: PlayerPageProps) {
       return;
     }
     if (element.paused) {
-      void element.play().catch(() => setFailed(true));
+      void element.play().catch(handlePlayRejection);
     } else {
       element.pause();
     }
@@ -789,6 +792,7 @@ export function PlayerPage({ id }: PlayerPageProps) {
     }
     setAttemptAnyway(true);
     setFailed(false);
+    setFailReason(null);
     setUnsupported(false);
     if (src) {
       requestAnimationFrame(() => videoRef.current?.load());
@@ -798,15 +802,47 @@ export function PlayerPage({ id }: PlayerPageProps) {
     if (resolved) {
       setSrc(resolved);
     } else {
-      setFailed(true);
+      failWith("无法解析播放地址（数据目录可能已变更）");
     }
+  }
+
+  /**
+   * 统一的失败落地：把原因带出来，避免所有异常都显示成「副本已损坏」。
+   */
+  function failWith(reason: string) {
+    setFailReason(reason);
+    setFailed(true);
+  }
+
+  /**
+   * `play()` 的拒绝不等于文件有问题：
+   * - AbortError：play() 还没兑现就被 pause() / 换源 / seek 打断，是很常见的控制流；
+   * - NotAllowedError：自动播放策略拦截。
+   * 这两种都只影响这一次播放，不能落到「副本已损坏」的占位上。
+   */
+  function handlePlayRejection(error: unknown) {
+    const name = error instanceof DOMException ? error.name : "";
+    if (name === "AbortError" || name === "NotAllowedError") {
+      return;
+    }
+    console.warn("[player] play() rejected", error);
+    failWith(`播放请求失败：${name || String(error)}`);
   }
 
   /** 播放失败时区分「格式不支持」与一般错误，前者落库避免重复尝试。 */
   function handleMediaError(element: HTMLVideoElement) {
     const code = element.error?.code ?? 0;
+    const message = element.error?.message ?? "";
+    console.warn("[player] media error", code, message, element.currentSrc);
+    // 1 = MEDIA_ERR_ABORTED：加载被中断（暂停 / 换源 / 关页面都会走到这里），文件本身没坏。
+    if (code === 1) {
+      return;
+    }
     // 3 = MEDIA_ERR_DECODE，4 = MEDIA_ERR_SRC_NOT_SUPPORTED
     if (code === 3 || code === 4) {
+      setFailReason(
+        `错误码 ${code}${message ? `：${message}` : ""}（容器或编码不受支持）`,
+      );
       setFailed(true);
       setUnsupported(true);
       const media = rowRef.current;
@@ -820,19 +856,21 @@ export function PlayerPage({ id }: PlayerPageProps) {
     // 其余错误（网络中断、文件被删、磁盘掉线）先看副本是否还在。
     const media = rowRef.current;
     if (!media) {
-      setFailed(true);
+      failWith(`错误码 ${code}${message ? `：${message}` : ""}`);
       return;
     }
     void mediaApi
       .check(media.id)
       .then((intact) => {
         if (intact) {
-          setFailed(true);
+          failWith(
+            `错误码 ${code}${message ? `：${message}` : ""}（副本仍在，属于读取中断）`,
+          );
         } else {
           markLost();
         }
       })
-      .catch(() => setFailed(true));
+      .catch(() => failWith(`错误码 ${code}${message ? `：${message}` : ""}`));
   }
 
   /** 副本在播放中丢失：立刻暂停、记住位置并把当前素材转成缺失态。 */
@@ -849,6 +887,7 @@ export function PlayerPage({ id }: PlayerPageProps) {
     setPlaying(false);
     setBuffering(false);
     setFailed(false);
+    setFailReason(null);
     setUnsupported(false);
     setLost(true);
     setLostNotice(null);
@@ -883,6 +922,7 @@ export function PlayerPage({ id }: PlayerPageProps) {
     setLost(false);
     setLostNotice(null);
     setFailed(false);
+    setFailReason(null);
     setUnsupported(false);
     setReloadKey((value) => value + 1);
   }
@@ -1061,7 +1101,7 @@ export function PlayerPage({ id }: PlayerPageProps) {
       holdActiveRef.current = false;
       next.currentTime = startMs / 1000;
       setCurrentMs(startMs);
-      void next.play().catch(() => setFailed(true));
+      void next.play().catch(handlePlayRejection);
     }, gap);
   }
 
@@ -1671,6 +1711,9 @@ export function PlayerPage({ id }: PlayerPageProps) {
                       ? "副本使用了当前内核不支持的容器或编码（如 MKV / H.265），可以交给系统播放器，或回到素材库换成其他格式。"
                       : "副本可能已损坏或读取失败；可回到素材库重新导入，或换系统播放器试试。"}
                   </small>
+                  {failReason && (
+                    <span className="stage-notice">诊断：{failReason}</span>
+                  )}
                   <div className="stage-actions">
                     <Button
                       variant="primary"
