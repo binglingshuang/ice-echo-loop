@@ -1,6 +1,6 @@
 import { useEffect, useState } from "react";
 
-export type LibraryView = "all" | "recent" | "unmatched";
+export type LibraryView = "all" | "recent";
 
 export type Route =
   | { page: "library"; view: LibraryView }
@@ -25,7 +25,8 @@ function parseHash(hash: string): Route {
   }
 
   if (section === "library") {
-    if (second === "recent" || second === "unmatched") {
+    // 旧版本可能留下 #/library/unmatched，直接回落到「全部素材」。
+    if (second === "recent") {
       return { page: "library", view: second };
     }
     return { page: "library", view: "all" };

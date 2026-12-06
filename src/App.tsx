@@ -25,11 +25,7 @@ function breadcrumbOf(route: Route): string[] {
     case "library":
       return [
         "素材库",
-        route.view === "recent"
-          ? "最近播放"
-          : route.view === "unmatched"
-            ? "待配字幕"
-            : "全部素材",
+        route.view === "recent" ? "最近播放" : "全部素材",
       ];
   }
 }

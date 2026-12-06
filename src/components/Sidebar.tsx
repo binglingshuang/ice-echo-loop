@@ -1,5 +1,5 @@
 import { useEffect, useState } from "react";
-import { Captions, History, Library, Settings } from "lucide-react";
+import { History, Library, Settings } from "lucide-react";
 import { mediaApi, type MediaCounts } from "../api";
 import { navigate, type Route } from "../app/router";
 import { useImportStore } from "../ui/importStore";
@@ -68,18 +68,6 @@ export function Sidebar({ route }: SidebarProps) {
         <span>最近播放</span>
         {counts && counts.recent > 0 && (
           <span className="nav-count">{counts.recent}</span>
-        )}
-      </button>
-
-      <button
-        type="button"
-        className={`nav-item${isLibrary(route, "unmatched") ? " on" : ""}`}
-        onClick={() => navigate({ page: "library", view: "unmatched" })}
-      >
-        <Captions size={15} />
-        <span>待配字幕</span>
-        {counts && counts.unmatched > 0 && (
-          <span className="nav-count hot">{counts.unmatched}</span>
         )}
       </button>
 

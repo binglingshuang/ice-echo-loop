@@ -41,11 +41,6 @@ const COPY: Record<LibraryView, { title: string; sub: string; empty: string }> =
     sub: "按最近播放时间排列",
     empty: "还没有播放记录",
   },
-  unmatched: {
-    title: "待配字幕",
-    sub: "没有字幕的素材会集中在这里",
-    empty: "所有素材都已配好字幕",
-  },
 };
 
 const MEDIA_EXTENSIONS = [
@@ -110,39 +105,21 @@ function formatLastPlayed(ts: number | null): string {
   return `${date.getFullYear()}-${pad(date.getMonth() + 1)}-${pad(date.getDate())}`;
 }
 
-type FilterKey = "all" | "video" | "audio" | "nosub";
+type FilterKey = "all" | "video" | "audio";
 type SortKey = "recent" | "added" | "name" | "duration";
-type ChipState = { type: "all" | "video" | "audio"; noSub: boolean };
 
-function parseChip(value: string | undefined): ChipState | null {
-  if (!value) {
-    return null;
+/** 兼容旧版本存下的 "nosub" / "video+nosub" 等取值，一律回落到"全部"。 */
+function parseFilter(value: string | undefined): FilterKey {
+  if (value === "video" || value === "audio") {
+    return value;
   }
-  if (value === "all") {
-    return { type: "all", noSub: false };
-  }
-  if (value === "nosub") {
-    return { type: "all", noSub: true };
-  }
-  const [type, flag] = value.split("+");
-  if (type !== "video" && type !== "audio") {
-    return null;
-  }
-  return { type, noSub: flag === "nosub" };
-}
-
-function serializeChip(state: ChipState): string {
-  if (state.type === "all") {
-    return state.noSub ? "nosub" : "all";
-  }
-  return state.noSub ? `${state.type}+nosub` : state.type;
+  return "all";
 }
 
 const FILTERS: { key: FilterKey; label: string }[] = [
   { key: "all", label: "全部" },
   { key: "video", label: "视频" },
   { key: "audio", label: "音频" },
-  { key: "nosub", label: "无字幕" },
 ];
 
 const SORTS: { key: SortKey; label: string }[] = [
@@ -168,9 +145,6 @@ function filterByView(items: MediaRow[], view: LibraryView): MediaRow[] {
   if (view === "recent") {
     return items.filter((item) => item.lastPlayedAt != null);
   }
-  if (view === "unmatched") {
-    return items.filter((item) => item.subtitleId == null);
-  }
   return items;
 }
 
@@ -192,8 +166,8 @@ export function LibraryPage({ view }: LibraryPageProps) {
   const [loadError, setLoadError] = useState(false);
   const [reloadTick, setReloadTick] = useState(0);
   const [query, setQuery] = useState("");
-  const [filter, setFilter] = useState<ChipState>(() =>
-    parseChip(getPref("library.filter")) ?? { type: "all", noSub: false },
+  const [filter, setFilter] = useState<FilterKey>(() =>
+    parseFilter(getPref("library.filter")),
   );
   const [sort, setSort] = useState<SortKey>(() => {
     const saved = getPref("library.sort");
@@ -377,13 +351,7 @@ export function LibraryPage({ view }: LibraryPageProps) {
     : inView;
 
   const chipped = searched.filter((item) => {
-    if (filter.type === "video" && item.type !== "video") {
-      return false;
-    }
-    if (filter.type === "audio" && item.type !== "audio") {
-      return false;
-    }
-    if (filter.noSub && item.subtitleId != null) {
+    if (filter !== "all" && item.type !== filter) {
       return false;
     }
     return true;
@@ -409,31 +377,17 @@ export function LibraryPage({ view }: LibraryPageProps) {
     overscan: 10,
   });
 
-  function changeFilter(next: ChipState) {
+  function changeFilter(next: FilterKey) {
     setFilter(next);
-    setPref("library.filter", serializeChip(next));
+    setPref("library.filter", next);
   }
 
   function isChipActive(key: FilterKey): boolean {
-    if (key === "all") {
-      return filter.type === "all" && !filter.noSub;
-    }
-    if (key === "nosub") {
-      return filter.noSub;
-    }
-    return filter.type === key;
+    return filter === key;
   }
 
   function toggleChip(key: FilterKey) {
-    if (key === "all") {
-      changeFilter({ type: "all", noSub: false });
-      return;
-    }
-    if (key === "nosub") {
-      changeFilter({ ...filter, noSub: !filter.noSub });
-      return;
-    }
-    changeFilter({ type: key, noSub: filter.noSub });
+    changeFilter(key);
   }
 
   function changeSort(next: SortKey) {
@@ -733,7 +687,6 @@ export function LibraryPage({ view }: LibraryPageProps) {
         <div className="table-head">
           <span>素材</span>
           <span>时长</span>
-          <span>字幕</span>
           <span>最近播放</span>
           <span />
         </div>
@@ -883,25 +836,6 @@ export function LibraryPage({ view }: LibraryPageProps) {
                   </div>
 
                   <div className="cell num">{formatDuration(item.durationMs)}</div>
-
-                  <div className="cell">
-                    <span className="status">
-                      <i
-                        className={`dot ${
-                          item.missing
-                            ? "err"
-                            : item.subtitleId
-                              ? "ok"
-                              : "idle"
-                        }`}
-                      />
-                      {item.missing
-                        ? "不可用"
-                        : item.subtitleId
-                          ? "已配字幕"
-                          : "待配字幕"}
-                    </span>
-                  </div>
 
                   <div className="cell dim">
                     {formatLastPlayed(item.lastPlayedAt)}

@@ -39,7 +39,6 @@ export function TitleBar({ breadcrumb, backTo }: TitleBarProps) {
           onClick={() => navigate(backTo)}
         >
           <ArrowLeft size={14} />
-          <span>返回</span>
         </button>
       )}
 

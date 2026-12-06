@@ -75,14 +75,7 @@ export const PREF_SPECS: Record<PrefKey, PrefSpec> = {
   "subtitle.drawer_collapse_on_tap": boolSpec("true"),
   "subtitle.font_size": enumSpec("medium", ["small", "medium", "large"]),
   "appearance.theme": enumSpec("system", ["system", "dark", "light"]),
-  "library.filter": enumSpec("all", [
-    "all",
-    "nosub",
-    "video",
-    "audio",
-    "video+nosub",
-    "audio+nosub",
-  ]),
+  "library.filter": enumSpec("all", ["all", "video", "audio"]),
   "library.sort": enumSpec("recent", ["recent", "added", "name", "duration"]),
   "player.subtitle_width": numberSpec("360", 280, 560, (value) =>
     Math.round(value),
