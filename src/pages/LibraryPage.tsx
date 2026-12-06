@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState } from "react";
+import { useEffect, useLayoutEffect, useRef, useState } from "react";
 import { open } from "@tauri-apps/plugin-dialog";
 import {
   ArrowDownWideNarrow,
@@ -188,7 +188,19 @@ export function LibraryPage({ view, tag }: LibraryPageProps) {
       ? (saved as SortKey)
       : "recent";
   });
-  const [menu, setMenu] = useState<{ id: string; x: number; y: number } | null>(
+  /**
+   * 行操作菜单的锚点：按钮位置决定展开方向。
+   * anchorTop / anchorBottom 是触发按钮的上下边，用于空间不够时向上翻转。
+   */
+  const [menu, setMenu] = useState<{
+    id: string;
+    x: number;
+    anchorTop: number;
+    anchorBottom: number;
+  } | null>(null);
+  const menuRef = useRef<HTMLDivElement>(null);
+  /** 菜单实际渲染位置（测量高度后再定位，避免贴近底部时被窗口裁掉）。 */
+  const [menuPos, setMenuPos] = useState<{ left: number; top: number } | null>(
     null,
   );
   const [renameTarget, setRenameTarget] = useState<MediaRow | null>(null);
@@ -424,6 +436,43 @@ export function LibraryPage({ view, tag }: LibraryPageProps) {
     const index = SORTS.findIndex((item) => item.key === sort);
     changeSort(SORTS[(index + 1) % SORTS.length].key);
   }
+
+  // 菜单挂载后按真实高度定位：下方空间不足就翻到触发按钮上方，同时把横向位置收进视口。
+  useLayoutEffect(() => {
+    if (!menu) {
+      setMenuPos(null);
+      return;
+    }
+    const el = menuRef.current;
+    if (!el) {
+      return;
+    }
+    const gap = 4;
+    const margin = 8;
+    const height = el.offsetHeight;
+    const width = el.offsetWidth;
+    const viewportH = window.innerHeight;
+    const viewportW = window.innerWidth;
+
+    const spaceBelow = viewportH - menu.anchorBottom - gap - margin;
+    const spaceAbove = menu.anchorTop - gap - margin;
+    // 下方放不下、且上方确实更宽敞时才向上弹出，否则保留向下并贴底收边。
+    const flipUp = height > spaceBelow && spaceAbove > spaceBelow;
+
+    let top = flipUp
+      ? menu.anchorTop - gap - height
+      : menu.anchorBottom + gap;
+    top = Math.max(margin, Math.min(top, viewportH - height - margin));
+
+    const left = Math.max(
+      margin,
+      Math.min(menu.x, viewportW - width - margin),
+    );
+
+    setMenuPos((prev) =>
+      prev && prev.left === left && prev.top === top ? prev : { left, top },
+    );
+  }, [menu]);
 
   useEffect(() => {
     if (!menu) {
@@ -894,10 +943,12 @@ export function LibraryPage({ view, tag }: LibraryPageProps) {
                       onClick={(event) => {
                         event.stopPropagation();
                         const rect = event.currentTarget.getBoundingClientRect();
+                        setMenuPos(null);
                         setMenu({
                           id: item.id,
                           x: rect.right - 140,
-                          y: rect.bottom + 4,
+                          anchorTop: rect.top,
+                          anchorBottom: rect.bottom,
                         });
                       }}
                     >
@@ -917,10 +968,18 @@ export function LibraryPage({ view, tag }: LibraryPageProps) {
           if (!item) {
             return null;
           }
+          const menuStyle = menuPos
+            ? { left: menuPos.left, top: menuPos.top }
+            : {
+                left: menu.x,
+                top: menu.anchorBottom + 4,
+                visibility: "hidden" as const,
+              };
           return (
             <div
+              ref={menuRef}
               className="row-menu"
-              style={{ left: menu.x, top: menu.y }}
+              style={menuStyle}
               onMouseDown={(event) => event.stopPropagation()}
             >
               <button
