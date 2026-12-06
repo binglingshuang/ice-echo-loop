@@ -17,6 +17,8 @@ import { navigate, type LibraryView } from "../app/router";
 import { probeMediaMeta } from "../lib/mediaMeta";
 import { probePlayability } from "../lib/playability";
 import { resolveMediaSrc } from "../lib/mediaSrc";
+import { isAndroid } from "../lib/platform";
+import { cleanupSafStaging, pickSinglePath } from "../api/saf";
 import { Button } from "../ui/Button";
 import { ConfirmDialog } from "../ui/ConfirmDialog";
 import { Tag } from "../ui/Tag";
@@ -183,6 +185,7 @@ export function LibraryPage({ view }: LibraryPageProps) {
   const version = useImportStore((state) => state.version);
   const importRunning = useImportStore((state) => state.status === "running");
   const startImport = useImportStore((state) => state.start);
+  const startAndroidImport = useImportStore((state) => state.startAndroid);
   const bump = useImportStore((state) => state.bump);
   const [items, setItems] = useState<MediaRow[]>([]);
   const [loading, setLoading] = useState(true);
@@ -543,14 +546,16 @@ export function LibraryPage({ view }: LibraryPageProps) {
     }
     try {
       const extension = item.fileName.split(".").pop() ?? "*";
-      const picked = await open({
-        multiple: false,
-        title: `重新导入《${item.title}》`,
-        filters: [
-          { name: "原始文件", extensions: [extension] },
-          { name: "所有文件", extensions: ["*"] },
-        ],
-      });
+      const picked = isAndroid()
+        ? await pickSinglePath()
+        : await open({
+            multiple: false,
+            title: `重新导入《${item.title}》`,
+            filters: [
+              { name: "原始文件", extensions: [extension] },
+              { name: "所有文件", extensions: ["*"] },
+            ],
+          });
       if (typeof picked !== "string") {
         return;
       }
@@ -561,6 +566,9 @@ export function LibraryPage({ view }: LibraryPageProps) {
     } catch {
       // 「与记录不匹配」等提示已由 api 层统一弹出。
     } finally {
+      if (isAndroid()) {
+        cleanupSafStaging();
+      }
       setReimporting(null);
     }
   }
@@ -572,14 +580,16 @@ export function LibraryPage({ view }: LibraryPageProps) {
       return;
     }
     try {
-      const picked = await open({
-        multiple: false,
-        title: `为《${item.title}》选择字幕`,
-        filters: [
-          { name: "字幕文件", extensions: ["srt", "vtt", "txt"] },
-          { name: "所有文件", extensions: ["*"] },
-        ],
-      });
+      const picked = isAndroid()
+        ? await pickSinglePath()
+        : await open({
+            multiple: false,
+            title: `为《${item.title}》选择字幕`,
+            filters: [
+              { name: "字幕文件", extensions: ["srt", "vtt", "txt"] },
+              { name: "所有文件", extensions: ["*"] },
+            ],
+          });
       if (typeof picked !== "string") {
         return;
       }
@@ -593,11 +603,18 @@ export function LibraryPage({ view }: LibraryPageProps) {
     } catch {
       // 错误提示已由 api 层统一弹出。
     } finally {
+      if (isAndroid()) {
+        cleanupSafStaging();
+      }
       setSubtitlePicking(null);
     }
   }
 
   async function pickFiles() {
+    if (isAndroid()) {
+      await startAndroidImport("files");
+      return;
+    }
     try {
       const picked = await open({
         multiple: true,
@@ -618,6 +635,10 @@ export function LibraryPage({ view }: LibraryPageProps) {
   }
 
   async function pickFolder() {
+    if (isAndroid()) {
+      await startAndroidImport("folder");
+      return;
+    }
     try {
       const picked = await open({
         directory: true,
@@ -970,16 +991,18 @@ export function LibraryPage({ view }: LibraryPageProps) {
               >
                 从库中移除
               </button>
-              <button
-                type="button"
-                className="danger"
-                onClick={() => {
-                  setConfirmTarget({ item, mode: "trash" });
-                  setMenu(null);
-                }}
-              >
-                删除文件
-              </button>
+              {!isAndroid() && (
+                <button
+                  type="button"
+                  className="danger"
+                  onClick={() => {
+                    setConfirmTarget({ item, mode: "trash" });
+                    setMenu(null);
+                  }}
+                >
+                  删除文件
+                </button>
+              )}
             </div>
           );
         })()}

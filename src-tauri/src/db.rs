@@ -290,14 +290,93 @@ pub fn init(app: &AppHandle) -> Result<Db, Box<dyn std::error::Error>> {
     }
 
     fs::create_dir_all(root.join("media"))?;
-    fs::create_dir_all(root.join("cache"))?;
+    let cache_dir = root.join("cache");
+    fs::create_dir_all(&cache_dir)?;
+
+    // 上次异常退出（进程被杀、系统清理）可能留下 SAF 暂存副本，启动时统一清掉。
+    let staging = cache_dir.join("saf-import");
+    if staging.exists() {
+        if let Err(error) = fs::remove_dir_all(&staging) {
+            eprintln!("[staging] 清理上次导入残留失败：{error}");
+        }
+    }
 
     let conn = open(&root.join("echoloop.db"))?;
+
+    // 路径自愈：换数据目录、从别的机器恢复备份、或老版本存过绝对路径时，
+    // 把 `path` 收敛成相对路径（`media/xxx.ext`），播放链路只认相对路径。
+    match heal_paths(&conn, &root) {
+        Ok(0) => {}
+        Ok(count) => eprintln!("[paths] 已把 {count} 条记录收敛为相对路径"),
+        Err(error) => eprintln!("[paths] 路径自愈失败（不影响启动）：{error}"),
+    }
+
     Ok(Db {
         conn: Mutex::new(conn),
         root,
         default_root,
     })
+}
+
+/// 把 `media.path` / `subtitle.path` 里可能出现的绝对路径或反斜杠路径收敛成
+/// `media/<文件名>`。返回被改写的行数。
+pub fn heal_paths(conn: &Connection, root: &Path) -> rusqlite::Result<usize> {
+    fn normalize(raw: &str, root: &str) -> Option<String> {
+        let slashed = raw.replace('\\', "/");
+        if slashed.is_empty() {
+            return None;
+        }
+
+        // 1) 旧数据目录前缀可直接剥掉
+        let prefix = format!(
+            "{}/",
+            root.trim_end_matches('/').trim_end_matches('\\').replace('\\', "/")
+        );
+        if let Some(rest) = slashed.strip_prefix(&prefix) {
+            if !rest.is_empty() {
+                return Some(rest.to_string());
+            }
+        }
+
+        // 2) 只保留 `media/` 之后的部分（跨机器恢复备份时最常见）
+        if let Some(index) = slashed.rfind("/media/") {
+            return Some(slashed[index + 1..].to_string());
+        }
+
+        // 3) 已经是相对路径，只做了反斜杠替换
+        if slashed.starts_with("media/") {
+            return Some(slashed);
+        }
+
+        None
+    }
+
+    let root_text = root.to_string_lossy().to_string();
+    let mut changed = 0usize;
+
+    for table in ["media", "subtitle"] {
+        let rows: Vec<(String, String)> = {
+            let mut stmt = conn.prepare(&format!("SELECT id, path FROM {table}"))?;
+            let rows = stmt.query_map([], |row| Ok((row.get(0)?, row.get(1)?)))?;
+            rows.collect::<rusqlite::Result<Vec<_>>>()?
+        };
+
+        for (id, path) in rows {
+            let Some(fixed) = normalize(&path, &root_text) else {
+                continue;
+            };
+            if fixed == path {
+                continue;
+            }
+            conn.execute(
+                &format!("UPDATE {table} SET path = ?2 WHERE id = ?1"),
+                rusqlite::params![id, fixed],
+            )?;
+            changed += 1;
+        }
+    }
+
+    Ok(changed)
 }
 
 #[cfg(test)]
@@ -504,6 +583,44 @@ mod tests {
         assert!(read_location(&dir).is_none());
 
         drop(fs::remove_dir_all(&dir));
+    }
+
+    #[test]
+    fn heals_absolute_and_windows_style_paths() {
+        let conn = memory_db();
+        conn.execute(
+            "INSERT INTO media (id, title, file_name, path, type, added_at) \
+             VALUES ('m1', 'abs', 'a.mp4', '/data/user/0/com.bingl.echo_loop/files/media/a.mp4', 'video', 0)",
+            [],
+        )
+        .unwrap();
+        conn.execute(
+            "INSERT INTO media (id, title, file_name, path, type, added_at) \
+             VALUES ('m2', 'win', 'b.mp4', 'D:\\EchoLoop\\media\\b.mp4', 'video', 0)",
+            [],
+        )
+        .unwrap();
+        conn.execute(
+            "INSERT INTO media (id, title, file_name, path, type, added_at) \
+             VALUES ('m3', 'rel', 'c.mp4', 'media/c.mp4', 'video', 0)",
+            [],
+        )
+        .unwrap();
+
+        let root = PathBuf::from("/data/user/0/com.bingl.echo_loop/files");
+        let changed = heal_paths(&conn, &root).unwrap();
+        assert_eq!(changed, 2, "只应改写绝对路径与反斜杠路径");
+
+        let read = |id: &str| -> String {
+            conn.query_row("SELECT path FROM media WHERE id = ?1", [id], |r| r.get(0))
+                .unwrap()
+        };
+        assert_eq!(read("m1"), "media/a.mp4");
+        assert_eq!(read("m2"), "media/b.mp4");
+        assert_eq!(read("m3"), "media/c.mp4");
+
+        // 再跑一次不应该有变化（幂等）。
+        assert_eq!(heal_paths(&conn, &root).unwrap(), 0);
     }
 
     #[test]

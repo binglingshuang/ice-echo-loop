@@ -15,6 +15,7 @@ import {
 } from "lucide-react";
 import { fsApi, type StorageInfo } from "../api";
 import { SPEED_PRESETS, clampSpeed, formatSpeed } from "../lib/loop";
+import { isAndroid } from "../lib/platform";
 import { Button } from "../ui/Button";
 import { ConfirmDialog } from "../ui/ConfirmDialog";
 import { Segmented } from "../ui/Segmented";
@@ -493,7 +494,7 @@ export function SettingsPage() {
 
             <Row
               name="缓存占用"
-              desc="封面缩略图等临时文件，清空后不影响素材与字幕绑定。"
+              desc="导入暂存、封面缩略图等临时文件，清空后不影响素材与字幕绑定。"
             >
               <span className="set-value">{cacheText}</span>
               <Button
@@ -511,7 +512,11 @@ export function SettingsPage() {
 
             <Row
               name="数据目录"
-              desc="素材库、字幕绑定、播放进度与偏好均保存在此目录。"
+              desc={
+                isAndroid()
+                  ? "数据存放在应用私有目录，其他应用无法读取；卸载应用会一并删除。"
+                  : "素材库、字幕绑定、播放进度与偏好均保存在此目录。"
+              }
             >
               <div className="path-chip" title={storage?.dataDir ?? ""}>
                 <FolderOpen size={13} />
@@ -524,36 +529,40 @@ export function SettingsPage() {
               >
                 复制路径
               </Button>
-              <Button
-                icon={<FolderOpen size={14} />}
-                disabled={!storage}
-                onClick={() => void fsApi.openDataDir().catch(() => {})}
-              >
-                打开目录
-              </Button>
-            </Row>
-
-            <Row
-              name="切换数据目录"
-              desc="可把数据放到空间更大的盘。切换后从空数据重新开始：素材、字幕绑定、播放进度与偏好全部清零，应用自动重启。"
-            >
-              <Button
-                icon={<FolderOpen size={14} />}
-                disabled={!storage || busy === "datadir"}
-                onClick={() => void pickDataDir()}
-              >
-                更改目录
-              </Button>
-              {storage?.isCustomDir && (
+              {!isAndroid() && (
                 <Button
-                  icon={<RotateCcw size={14} />}
-                  disabled={busy === "datadir"}
-                  onClick={() => setPendingDataDir(storage.defaultDataDir)}
+                  icon={<FolderOpen size={14} />}
+                  disabled={!storage}
+                  onClick={() => void fsApi.openDataDir().catch(() => {})}
                 >
-                  恢复默认
+                  打开目录
                 </Button>
               )}
             </Row>
+
+            {!isAndroid() && (
+              <Row
+                name="切换数据目录"
+                desc="可把数据放到空间更大的盘。切换后从空数据重新开始：素材、字幕绑定、播放进度与偏好全部清零，应用自动重启。"
+              >
+                <Button
+                  icon={<FolderOpen size={14} />}
+                  disabled={!storage || busy === "datadir"}
+                  onClick={() => void pickDataDir()}
+                >
+                  更改目录
+                </Button>
+                {storage?.isCustomDir && (
+                  <Button
+                    icon={<RotateCcw size={14} />}
+                    disabled={busy === "datadir"}
+                    onClick={() => setPendingDataDir(storage.defaultDataDir)}
+                  >
+                    恢复默认
+                  </Button>
+                )}
+              </Row>
+            )}
 
             <div className="set-notice">
               <ShieldCheck size={15} />

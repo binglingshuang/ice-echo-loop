@@ -45,7 +45,11 @@ export function ImportProgressDialog() {
 
           <div className="import-meta">
             <span>
-              {phase === "hashing" ? "校验文件" : "复制中"}
+              {phase === "staging"
+              ? "读取所选文件"
+              : phase === "hashing"
+                ? "校验文件"
+                : "复制中"}
               {total > 0 ? ` · ${index}/${total}` : ""}
             </span>
             <span>{percent}%</span>

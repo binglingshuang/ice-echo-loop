@@ -42,6 +42,8 @@ import { SubtitlePanel } from "../components/SubtitlePanel";
 import { SpeedControl } from "../components/SpeedControl";
 import { LoopControl } from "../components/LoopControl";
 import { useImportStore } from "../ui/importStore";
+import { isAndroid } from "../lib/platform";
+import { cleanupSafStaging, pickSinglePath } from "../api/saf";
 import { resolveMediaSrc } from "../lib/mediaSrc";
 import { findCueIndexAt } from "../lib/subtitle";
 import {
@@ -582,15 +584,17 @@ export function PlayerPage({ id }: PlayerPageProps) {
     }
     let picked: string | null = null;
     try {
-      const chosen = await open({
-        multiple: false,
-        directory: false,
-        title: "选择字幕文件",
-        filters: [
-          { name: "字幕文件", extensions: ["srt", "vtt", "txt"] },
-          { name: "所有文件", extensions: ["*"] },
-        ],
-      });
+      const chosen = isAndroid()
+        ? await pickSinglePath()
+        : await open({
+            multiple: false,
+            directory: false,
+            title: "选择字幕文件",
+            filters: [
+              { name: "字幕文件", extensions: ["srt", "vtt", "txt"] },
+              { name: "所有文件", extensions: ["*"] },
+            ],
+          });
       picked = typeof chosen === "string" ? chosen : null;
     } catch {
       return;
@@ -616,6 +620,9 @@ export function PlayerPage({ id }: PlayerPageProps) {
     } catch {
       // 错误提示已由 api 层统一弹出。
     } finally {
+      if (isAndroid()) {
+        cleanupSafStaging();
+      }
       setSubtitleBusy(false);
     }
   }
