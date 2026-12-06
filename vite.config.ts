@@ -7,22 +7,16 @@ import { readFileSync } from "node:fs";
 
 const host = process.env.TAURI_DEV_HOST;
 
-// 版本号优先取 Tauri 配置（安装包/APK 实际使用的版本），回退 package.json
+// 版本号唯一来源：package.json（tauri.conf.json 的 version 也指向它）
 function readVersion(): string {
-  const read = (path: string) => {
-    try {
-      return JSON.parse(
-        readFileSync(new URL(path, import.meta.url), "utf-8"),
-      ) as { version?: string };
-    } catch {
-      return undefined;
-    }
-  };
-  return (
-    read("./src-tauri/tauri.conf.json")?.version ??
-    read("./package.json")?.version ??
-    "0.0.0"
-  );
+  try {
+    const pkg = JSON.parse(
+      readFileSync(new URL("./package.json", import.meta.url), "utf-8"),
+    ) as { version?: string };
+    return pkg.version ?? "0.0.0";
+  } catch {
+    return "0.0.0";
+  }
 }
 const APP_VERSION = readVersion();
 

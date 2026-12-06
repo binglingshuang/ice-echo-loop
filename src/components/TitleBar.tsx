@@ -29,7 +29,7 @@ export function TitleBar({ breadcrumb, backTo }: TitleBarProps) {
           <AudioWaveform size={13} strokeWidth={2.2} />
         </div>
         <span className="brand-name">EchoLoop</span>
-        <span className="brand-ver">0.1</span>
+        <span className="brand-ver">{__APP_VERSION__}</span>
       </div>
 
       {backTo && (
