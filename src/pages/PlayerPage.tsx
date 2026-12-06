@@ -74,6 +74,22 @@ const PANEL_MIN = 280;
 const PANEL_MAX = 560;
 const PANEL_DEFAULT = 360;
 
+/** 需要独占空格的输入类型；其余 input（range / checkbox / button…）不拦空格。 */
+const TEXT_INPUT_TYPES = [
+  "text",
+  "search",
+  "url",
+  "tel",
+  "email",
+  "password",
+  "number",
+  "date",
+  "datetime-local",
+  "month",
+  "time",
+  "week",
+];
+
 function clampPanel(width: number): number {
   if (!Number.isFinite(width)) {
     return PANEL_DEFAULT;
@@ -394,35 +410,70 @@ export function PlayerPage({ id }: PlayerPageProps) {
   // - 字幕栏宽度、画面字幕开关与字号、整体偏移同样来自 store；
   // - 关闭「记住播放位置」时既不恢复也不回写（见 rememberRef 初始化）。
 
-  // 键盘快捷键：输入框聚焦、弹窗打开或焦点在按钮上时不拦截。
+  // 键盘快捷键：只要播放页在前台，空格统一控制播放/暂停，与焦点在哪无关。
+  // 监听放在捕获阶段：先于页面内任何元素（播放键、字幕行、画面字幕开关……）
+  // 拿到事件，preventDefault 挡掉「空格=点击当前焦点按钮」，stopPropagation
+  // 挡掉元素自身的空格处理，避免一次按键既触发按钮又触发播放切换。
   useEffect(() => {
-    function onKeyDown(event: KeyboardEvent) {
+    /**
+     * 决定这次按键是否让位给原生控件。
+     * `spaceTarget` 为 true 时只挡住「空格」：只有文字输入类独占空格，
+     * 滑块这类控件空格本来就没用，其它方向键仍然留给控件自己。
+     */
+    function shouldIgnore(event: KeyboardEvent, spaceTarget: boolean): boolean {
       const target = event.target as HTMLElement | null;
       const tag = target?.tagName;
+      const inputType = (target as HTMLInputElement | null)?.type ?? "";
 
-      if (
+      const isField =
         tag === "INPUT" ||
         tag === "TEXTAREA" ||
         tag === "SELECT" ||
-        target?.isContentEditable
-      ) {
+        Boolean(target?.isContentEditable);
+
+      const isTextEntry =
+        tag === "TEXTAREA" ||
+        tag === "SELECT" ||
+        Boolean(target?.isContentEditable) ||
+        (tag === "INPUT" && TEXT_INPUT_TYPES.includes(inputType));
+
+      return (
+        (spaceTarget ? isTextEntry : isField) ||
+        Boolean(document.querySelector(".ui-dialog-overlay")) ||
+        event.altKey ||
+        event.ctrlKey ||
+        event.metaKey ||
+        event.isComposing
+      );
+    }
+
+    /** 空格在部分引擎里于 keyup 才触发按钮点击，一并吃掉。 */
+    function onKeyUp(event: KeyboardEvent) {
+      if (event.key !== " " && event.key !== "Spacebar") {
         return;
       }
-      if (document.querySelector(".ui-dialog-overlay")) {
+      if (shouldIgnore(event, true)) {
         return;
       }
-      if (event.altKey || event.ctrlKey || event.metaKey) {
-        return;
-      }
-      // 焦点在按钮上时交给浏览器默认行为，避免 Space 触发两次。
-      if (tag === "BUTTON" && (event.key === " " || event.key === "Enter")) {
+      event.preventDefault();
+      event.stopPropagation();
+    }
+
+    function onKeyDown(event: KeyboardEvent) {
+      const isSpace = event.key === " " || event.key === "Spacebar";
+      if (shouldIgnore(event, isSpace)) {
         return;
       }
 
       switch (event.key) {
         case " ":
+        case "Spacebar":
           event.preventDefault();
-          togglePlay();
+          event.stopPropagation();
+          // 长按空格只算一次，避免连续切换。
+          if (!event.repeat) {
+            togglePlay();
+          }
           break;
         case "ArrowLeft":
           event.preventDefault();
@@ -481,8 +532,12 @@ export function PlayerPage({ id }: PlayerPageProps) {
       }
     }
 
-    window.addEventListener("keydown", onKeyDown);
-    return () => window.removeEventListener("keydown", onKeyDown);
+    window.addEventListener("keydown", onKeyDown, true);
+    window.addEventListener("keyup", onKeyUp, true);
+    return () => {
+      window.removeEventListener("keydown", onKeyDown, true);
+      window.removeEventListener("keyup", onKeyUp, true);
+    };
   });
 
   // 直接粘贴地址或刷新进入播放页时，也要先确认副本还在。

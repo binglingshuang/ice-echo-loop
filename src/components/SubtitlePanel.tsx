@@ -259,7 +259,8 @@ export function SubtitlePanel({
           aria-expanded={drawer.open}
           onClick={drawer.onToggle}
           onKeyDown={(event) => {
-            if (event.key === "Enter" || event.key === " ") {
+            // 空格留给播放页的全局「播放 / 暂停」，这里只认 Enter。
+            if (event.key === "Enter") {
               event.preventDefault();
               drawer.onToggle();
             }
@@ -403,7 +404,8 @@ export function SubtitlePanel({
                     onPointerUp={(event) => handleCuePointerUp(event, cue)}
                     onPointerCancel={handleCuePointerCancel}
                     onKeyDown={(event) => {
-                      if (event.key === "Enter" || event.key === " ") {
+                      // 空格是全局播放 / 暂停，句子跳转只认 Enter。
+                      if (event.key === "Enter") {
                         event.preventDefault();
                         onSeekCue(cue);
                       }
