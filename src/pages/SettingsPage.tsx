@@ -151,6 +151,7 @@ export function SettingsPage() {
   const encoding = usePref("subtitle.encoding");
   const offset = Number(usePref("subtitle.offset_ms"));
   const autoFollow = usePref("subtitle.auto_follow") !== "false";
+  const collapseOnTap = usePref("subtitle.drawer_collapse_on_tap") !== "false";
   const theme = usePref("appearance.theme");
   const fontSize = usePref("subtitle.font_size");
 
@@ -439,6 +440,22 @@ export function SettingsPage() {
                 ariaLabel="自动滚动跟随"
                 onChange={(checked) =>
                   setPref("subtitle.auto_follow", checked ? "true" : "false")
+                }
+              />
+            </Row>
+
+            <Row
+              name="点句子后收起字幕抽屉"
+              desc="只在手机竖屏生效：字幕列表展开到 90% 时，点一句跳过去后自动收回 45%，方便看画面。"
+            >
+              <Switch
+                checked={collapseOnTap}
+                ariaLabel="点句子后收起字幕抽屉"
+                onChange={(checked) =>
+                  setPref(
+                    "subtitle.drawer_collapse_on_tap",
+                    checked ? "true" : "false",
+                  )
                 }
               />
             </Row>

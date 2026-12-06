@@ -181,6 +181,27 @@ export function PlayerPage({ id }: PlayerPageProps) {
   // 手机横屏（M-06）：同一套 DOM 换成「左画面、右字幕」双栏，控制条仍走紧凑版
   const landscape = useMediaQuery(LANDSCAPE_QUERY);
   const [moreOpen, setMoreOpen] = useState(false);
+  // 手机竖屏的字幕抽屉（M-07）：收起 45%、展开 90%，拖把手吸附切换
+  const drawerMode = compact && !landscape;
+  const [drawerOpen, setDrawerOpen] = useState(false);
+  /** 拖拽中的位移（px）；null 表示没在拖，交给 CSS 类。 */
+  const [drawerDrag, setDrawerDrag] = useState<number | null>(null);
+  /** 底部控制条高度：抽屉要从它上沿开始让位，列表也要留出这段内边距。 */
+  const [consoleH, setConsoleH] = useState(0);
+  const sheetRef = useRef<HTMLElement | null>(null);
+  const consoleRef = useRef<HTMLElement | null>(null);
+  const drawerDragRef = useRef<{
+    startY: number;
+    startOffset: number;
+    height: number;
+    moved: boolean;
+    lastY: number;
+    lastT: number;
+    velocity: number;
+  } | null>(null);
+  const drawerMovedRef = useRef(false);
+  const collapseDrawerOnTap =
+    usePref("subtitle.drawer_collapse_on_tap") !== "false";
   const [abA, setAbA] = useState<number | null>(null);
   const [abB, setAbB] = useState<number | null>(null);
   const [sentenceGapMs] = useState(() =>
@@ -256,6 +277,28 @@ export function PlayerPage({ id }: PlayerPageProps) {
   useEffect(() => {
     setMoreOpen(false);
   }, [landscape]);
+
+  // 退出抽屉模式（旋屏成横屏双栏 / 窗口变宽）时收回 45%，免得回到桌面布局还带着位移。
+  useEffect(() => {
+    if (!drawerMode) {
+      setDrawerOpen(false);
+      setDrawerDrag(null);
+      drawerDragRef.current = null;
+    }
+  }, [drawerMode]);
+
+  // 底部控制条的实际高度：抽屉 bottom 与列表底部留白都按它算（字号 / 旋屏都会变）。
+  useEffect(() => {
+    const element = consoleRef.current;
+    if (!element) {
+      return;
+    }
+    const apply = () => setConsoleH(element.offsetHeight);
+    apply();
+    const observer = new ResizeObserver(apply);
+    observer.observe(element);
+    return () => observer.disconnect();
+  }, []);
 
   const waveBars = useMemo(
     () => buildWaveform(row?.title ?? row?.fileName ?? "", 56),
@@ -699,6 +742,102 @@ export function PlayerPage({ id }: PlayerPageProps) {
     if (shouldPlay) {
       void element.play().catch(handlePlayRejection);
     }
+  }
+
+  // ---- 字幕抽屉（M-07，只在手机竖屏） ----
+
+  /** 抽屉收起时向下平移自身高度的一半：90% × 50% = 45% 可见。 */
+  function drawerCollapsedOffset(height: number) {
+    return height / 2;
+  }
+
+  function startDrawerDrag(event: ReactPointerEvent<HTMLDivElement>) {
+    const sheet = sheetRef.current;
+    if (!drawerMode || !sheet) {
+      return;
+    }
+    const height = sheet.offsetHeight || 1;
+    const startOffset = drawerOpen ? 0 : drawerCollapsedOffset(height);
+    drawerDragRef.current = {
+      startY: event.clientY,
+      startOffset,
+      height,
+      moved: false,
+      lastY: event.clientY,
+      lastT: performance.now(),
+      velocity: 0,
+    };
+    drawerMovedRef.current = false;
+    setDrawerDrag(startOffset);
+    try {
+      event.currentTarget.setPointerCapture(event.pointerId);
+    } catch {
+      // 拿不到捕获也能拖，只是移出把手后会断，忽略即可。
+    }
+  }
+
+  function moveDrawerDrag(event: ReactPointerEvent<HTMLDivElement>) {
+    const state = drawerDragRef.current;
+    if (!state) {
+      return;
+    }
+    const now = performance.now();
+    const delta = now - state.lastT;
+    if (delta > 0) {
+      state.velocity = (event.clientY - state.lastY) / delta;
+    }
+    state.lastY = event.clientY;
+    state.lastT = now;
+
+    const dy = event.clientY - state.startY;
+    if (Math.abs(dy) > 6) {
+      state.moved = true;
+      drawerMovedRef.current = true;
+    }
+    const max = drawerCollapsedOffset(state.height);
+    setDrawerDrag(Math.min(max, Math.max(0, state.startOffset + dy)));
+  }
+
+  /** 松手：按位移就近吸附；有明确甩动方向时跟手，避免快速滑动反而弹回去。 */
+  function endDrawerDrag(event: ReactPointerEvent<HTMLDivElement>) {
+    const state = drawerDragRef.current;
+    if (!state) {
+      return;
+    }
+    drawerDragRef.current = null;
+    try {
+      event.currentTarget.releasePointerCapture(event.pointerId);
+    } catch {
+      // 没捕获过就没什么可释放的。
+    }
+    if (!state.moved) {
+      // 只是点了一下把手：当开关用，位移回到吸附位置。
+      setDrawerDrag(null);
+      return;
+    }
+    const max = drawerCollapsedOffset(state.height);
+    const offset = Math.min(
+      max,
+      Math.max(0, state.startOffset + (event.clientY - state.startY)),
+    );
+    const fling = Math.abs(state.velocity) > 0.5 ? state.velocity : 0;
+    const open = fling !== 0 ? fling < 0 : offset < max / 2;
+    setDrawerDrag(null);
+    setDrawerOpen(open);
+  }
+
+  function cancelDrawerDrag() {
+    drawerDragRef.current = null;
+    setDrawerDrag(null);
+  }
+
+  function toggleDrawer() {
+    if (drawerMovedRef.current) {
+      // 拖拽结束浏览器还会补一次 click，这里吞掉，避免刚拖完又反向弹一次。
+      drawerMovedRef.current = false;
+      return;
+    }
+    setDrawerOpen((value) => !value);
   }
 
   /** 字幕整体偏移：0.1s 步进、限制 ±10s，写入偏好；高亮、画面字幕与跳转都按它对齐。 */
@@ -1587,6 +1726,7 @@ export function PlayerPage({ id }: PlayerPageProps) {
       style={
         {
           "--panel-w": `${panelWidth}px`,
+          "--console-h": `${consoleH}px`,
         } as CSSProperties
       }
     >
@@ -1886,7 +2026,7 @@ export function PlayerPage({ id }: PlayerPageProps) {
             </div>
           </section>
 
-          <section className="console">
+          <section className="console" ref={consoleRef}>
             <div
               className="console-track"
               role="slider"
@@ -2158,7 +2298,28 @@ export function PlayerPage({ id }: PlayerPageProps) {
           onOffsetReset={resetOffset}
           onLoadSubtitle={() => void pickSubtitle()}
           onEncodingChange={(value) => void changeEncoding(value)}
-          onSeekCue={seekToCue}
+          onSeekCue={(cue) => {
+            seekToCue(cue);
+            // 展开状态下点句子：跳过去的同时按偏好收回 45%，把画面让出来。
+            if (drawerMode && drawerOpen && collapseDrawerOnTap) {
+              setDrawerOpen(false);
+            }
+          }}
+          rootRef={drawerMode ? sheetRef : undefined}
+          drawer={
+            drawerMode
+              ? {
+                  open: drawerOpen,
+                  dragging: drawerDrag != null,
+                  offsetPx: drawerDrag,
+                  onPointerDown: startDrawerDrag,
+                  onPointerMove: moveDrawerDrag,
+                  onPointerUp: endDrawerDrag,
+                  onPointerCancel: cancelDrawerDrag,
+                  onToggle: toggleDrawer,
+                }
+              : undefined
+          }
         />
       </div>
     </div>

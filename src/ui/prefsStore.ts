@@ -18,6 +18,7 @@ export type PrefKey =
   | "subtitle.encoding"
   | "subtitle.offset_ms"
   | "subtitle.auto_follow"
+  | "subtitle.drawer_collapse_on_tap"
   | "subtitle.font_size"
   | "appearance.theme"
   | "library.filter"
@@ -71,6 +72,7 @@ export const PREF_SPECS: Record<PrefKey, PrefSpec> = {
   "subtitle.encoding": enumSpec("auto", ["auto", "utf-8", "gbk"]),
   "subtitle.offset_ms": numberSpec("0", -10000, 10000, HUNDRED_MS),
   "subtitle.auto_follow": boolSpec("true"),
+  "subtitle.drawer_collapse_on_tap": boolSpec("true"),
   "subtitle.font_size": enumSpec("medium", ["small", "medium", "large"]),
   "appearance.theme": enumSpec("system", ["system", "dark", "light"]),
   "library.filter": enumSpec("all", [

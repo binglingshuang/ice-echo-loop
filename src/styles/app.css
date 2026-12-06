@@ -2990,3 +2990,132 @@ kbd {
     overflow-y: auto;
   }
 }
+
+/* 把手只在竖屏抽屉里出现；横屏 / 桌面即便渲染出来也隐藏 */
+.drawer-grip {
+  display: none;
+}
+
+/* ============ 手机竖屏字幕抽屉（M-07） ============ */
+
+/*
+ * 字幕栏从「下半个屏幕」变成盖在画面上的一层抽屉：
+ * 默认 90% 高、下移自身一半 → 45% 可见；拖把手可到 90%（几乎全屏）。
+ * 抽屉底边贴着控制条上沿，控制条始终可见可点；横屏双栏不参与这套（见 M-06）。
+ */
+@media (max-width: 959px) and (orientation: portrait) {
+  .player-main {
+    position: relative;
+    overflow: hidden;
+  }
+
+  /* 画面区占「控制条以上」的 55%——正好是抽屉收起后剩下的可视区，画面在其中居中。
+     注意这里不能给 position，否则控制条会以左列为参照系，跑到屏幕中间去 */
+  .player-left {
+    flex: 0 0 auto;
+    height: calc((100% - var(--console-h, 0px)) * 0.55);
+    justify-content: center;
+    min-height: 0;
+  }
+
+  /* 控制条贴着屏幕底，弹层只能往上开，否则会开在屏幕外 */
+  .more-pop {
+    top: auto;
+    bottom: calc(100% + 8px);
+  }
+
+  /* 画面不越出上面那条 55% 的带子（40vh 在矮屏上会比带子还高） */
+  .stage-shell {
+    max-height: 100%;
+  }
+
+  /* 控制条钉在底部 */
+  .console {
+    position: absolute;
+    right: 0;
+    bottom: 0;
+    left: 0;
+    z-index: 20;
+    border: 0;
+    border-top: 1px solid var(--line-soft);
+    border-radius: 0;
+    background: var(--panel);
+  }
+
+  /* 抽屉：底边落在控制条上沿，90% 高、收起时下移自身一半 = 45% 可见 */
+  .subtitle-panel {
+    position: absolute;
+    right: 0;
+    bottom: var(--console-h, 0px);
+    left: 0;
+    z-index: 10;
+    height: calc((100% - var(--console-h, 0px)) * 0.9);
+    border: 1px solid var(--line);
+    border-bottom: 0;
+    border-radius: 18px 18px 0 0;
+    background: var(--panel);
+    box-shadow: 0 -14px 34px rgba(0, 0, 0, 0.38);
+    transform: translateY(50%);
+    transition: transform 230ms cubic-bezier(0.2, 0.8, 0.2, 1);
+    will-change: transform;
+  }
+
+  .subtitle-panel.is-expanded {
+    transform: translateY(0);
+  }
+
+  .subtitle-panel.is-dragging {
+    transition: none;
+  }
+
+  /* 收起时只留把手 + 标题 + 列表：编码 / 偏移两行收进展开状态，否则列表只剩一两句的高度 */
+  .subtitle-panel:not(.is-expanded) .panel-tools,
+  .subtitle-panel:not(.is-expanded) .panel-offset {
+    display: none;
+  }
+
+  .panel-foot {
+    display: none;
+  }
+
+  .drawer-grip {
+    display: flex;
+    flex-direction: column;
+    gap: 2px;
+    align-items: center;
+    padding: 9px 0 3px;
+    cursor: grab;
+    touch-action: none;
+    user-select: none;
+    -webkit-user-select: none;
+  }
+
+  .drawer-grip:active {
+    cursor: grabbing;
+  }
+
+  .drawer-grip:focus-visible {
+    outline: none;
+    box-shadow: var(--focus-ring);
+  }
+
+  .drawer-grip-bar {
+    width: 42px;
+    height: 4px;
+    border-radius: var(--radius-pill);
+    background: var(--muted);
+    opacity: 0.6;
+  }
+
+  .drawer-grip-hint {
+    color: var(--muted);
+    font-size: 10px;
+    line-height: 1.2;
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .subtitle-panel {
+    transition: none;
+  }
+}

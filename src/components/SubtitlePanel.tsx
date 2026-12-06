@@ -1,4 +1,5 @@
 import { useEffect, useMemo, useRef, useState } from "react";
+import type { PointerEvent as ReactPointerEvent, Ref } from "react";
 import { useVirtualizer } from "@tanstack/react-virtual";
 import { ArrowDownToLine, Captions, FilePlus2 } from "lucide-react";
 import type { CueRow, SubtitleRow } from "../api/types";
@@ -22,6 +23,19 @@ interface SubtitlePanelProps {
   onEncodingChange: (value: string) => void;
   /** 点击句子跳到该句起点并继续播放。 */
   onSeekCue: (cue: CueRow) => void;
+  /** 抽屉模式（手机竖屏）：给 aside 挂 ref、顶部把手与拖拽事件。为空时是普通侧栏。 */
+  rootRef?: Ref<HTMLElement>;
+  drawer?: {
+    open: boolean;
+    dragging: boolean;
+    /** 拖拽中的位移（px），null 时交给 CSS 类决定。 */
+    offsetPx: number | null;
+    onPointerDown: (event: ReactPointerEvent<HTMLDivElement>) => void;
+    onPointerMove: (event: ReactPointerEvent<HTMLDivElement>) => void;
+    onPointerUp: (event: ReactPointerEvent<HTMLDivElement>) => void;
+    onPointerCancel: (event: ReactPointerEvent<HTMLDivElement>) => void;
+    onToggle: () => void;
+  };
 }
 
 const ENCODING_OPTIONS = [
@@ -48,6 +62,8 @@ export function SubtitlePanel({
   onLoadSubtitle,
   onEncodingChange,
   onSeekCue,
+  rootRef,
+  drawer,
 }: SubtitlePanelProps) {
   const scrollRef = useRef<HTMLDivElement>(null);
   const [followPaused, setFollowPaused] = useState(false);
@@ -170,7 +186,43 @@ export function SubtitlePanel({
   const encodingValue = subtitle?.encoding ?? "auto";
 
   return (
-    <aside className="subtitle-panel">
+    <aside
+      ref={rootRef}
+      className={`subtitle-panel${drawer?.open ? " is-expanded" : ""}${
+        drawer?.dragging ? " is-dragging" : ""
+      }`}
+      style={
+        drawer && drawer.offsetPx != null
+          ? { transform: `translateY(${drawer.offsetPx}px)` }
+          : undefined
+      }
+    >
+      {drawer && (
+        <div
+          className="drawer-grip"
+          role="button"
+          tabIndex={0}
+          aria-label={drawer.open ? "下滑收起字幕列表" : "上滑展开字幕列表"}
+          aria-expanded={drawer.open}
+          onPointerDown={drawer.onPointerDown}
+          onPointerMove={drawer.onPointerMove}
+          onPointerUp={drawer.onPointerUp}
+          onPointerCancel={drawer.onPointerCancel}
+          onClick={drawer.onToggle}
+          onKeyDown={(event) => {
+            if (event.key === "Enter" || event.key === " ") {
+              event.preventDefault();
+              drawer.onToggle();
+            }
+          }}
+        >
+          <span className="drawer-grip-bar" aria-hidden="true" />
+          <span className="drawer-grip-hint">
+            {drawer.open ? "下拉收起" : "上滑展开"}
+          </span>
+        </div>
+      )}
+
       <div className="panel-head">
         <span className="panel-title">字幕时间轴</span>
         <span className="panel-count">
