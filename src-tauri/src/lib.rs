@@ -51,6 +51,12 @@ pub fn run() {
                 if let Err(error) = commands::refresh_missing(&guard, &db.root) {
                     eprintln!("[startup] 副本校验失败：{error}");
                 }
+                // 老版本导入的同名字幕只有 subtitle 行没有句子，这里补齐。
+                match commands::repair_imported_subtitles(&guard, &db.root) {
+                    Ok(0) => {}
+                    Ok(count) => eprintln!("[startup] 已补齐 {count} 条导入字幕的句子"),
+                    Err(error) => eprintln!("[startup] 字幕修复失败：{error}"),
+                }
             }
 
             // 窗口默认隐藏（tauri.conf.json 的 visible=false），这里先恢复上次的

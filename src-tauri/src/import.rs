@@ -4,6 +4,7 @@
 
 use crate::db::{self, Db, now_ms};
 use crate::error::AppError;
+use crate::subtitle;
 use rusqlite::{params, Connection, OptionalExtension};
 use serde::Serialize;
 use std::collections::HashMap;
@@ -123,6 +124,18 @@ fn failed_item(path: &Path, reason: impl Into<String>) -> ImportItemResult {
         media_id: None,
         subtitle_paired: false,
     }
+}
+
+/// 导入时就把同名字幕解析成句子：只记 subtitle 行、不写 cue 的话，
+/// 播放页拿到的句子列表是空的，字幕不会显示。解析失败返回 `None`，不影响素材导入。
+fn parse_subtitle_file(path: &Path, ext: &str) -> Option<Vec<subtitle::Cue>> {
+    let metadata = fs::metadata(path).ok()?;
+    if !metadata.is_file() || metadata.len() > 50 * 1024 * 1024 {
+        return None;
+    }
+    let bytes = fs::read(path).ok()?;
+    let decoded = subtitle::decode(&bytes, None).ok()?;
+    subtitle::parse(&decoded.text, subtitle::format_of(ext)).ok()
 }
 
 fn find_sibling_subtitle(media: &Path) -> Option<PathBuf> {
@@ -357,17 +370,20 @@ fn import_candidate(
         }
     }
 
-    // 字幕随主文件复制，文件名同样用 UUID，库内记录相对路径。
-    let mut subtitle_row: Option<(String, String, String)> = None;
+    // 字幕随主文件复制，文件名同样用 UUID，库内记录相对路径；
+    // 句子在这里一次性解析入库，播放页才能直接渲染。
+    let mut subtitle_row: Option<(String, String, String, Vec<subtitle::Cue>)> = None;
 
     if let Some(subtitle_src) = &candidate.subtitle {
         let sub_ext = ext_of(subtitle_src);
         if SUBTITLE_EXT.contains(&sub_ext.as_str()) {
-            let sub_id = Uuid::new_v4().to_string();
-            let sub_dest = media_dir.join(format!("{sub_id}.{sub_ext}"));
-            if fs::copy(subtitle_src, &sub_dest).is_ok() {
-                let sub_path = format!("media/{sub_id}.{sub_ext}");
-                subtitle_row = Some((sub_id, sub_path, sub_ext));
+            if let Some(cues) = parse_subtitle_file(subtitle_src, &sub_ext) {
+                let sub_id = Uuid::new_v4().to_string();
+                let sub_dest = media_dir.join(format!("{sub_id}.{sub_ext}"));
+                if fs::copy(subtitle_src, &sub_dest).is_ok() {
+                    let sub_path = format!("media/{sub_id}.{sub_ext}");
+                    subtitle_row = Some((sub_id, sub_path, sub_ext, cues));
+                }
             }
         }
     }
@@ -390,12 +406,26 @@ fn import_candidate(
             ],
         )?;
 
-        if let Some((sub_id, sub_path, sub_ext)) = &subtitle_row {
+        if let Some((sub_id, sub_path, sub_ext, cues)) = &subtitle_row {
             tx.execute(
                 "INSERT INTO subtitle (id, media_id, path, format, encoding, offset_ms, line_count) \
-                 VALUES (?1, ?2, ?3, ?4, NULL, 0, 0)",
-                params![sub_id, media_id, sub_path, sub_ext],
+                 VALUES (?1, ?2, ?3, ?4, NULL, 0, ?5)",
+                params![sub_id, media_id, sub_path, sub_ext, cues.len() as i64],
             )?;
+
+            let mut stmt = tx.prepare(
+                "INSERT INTO cue (subtitle_id, \"index\", start_ms, end_ms, text) \
+                 VALUES (?1, ?2, ?3, ?4, ?5)",
+            )?;
+            for (index, cue) in cues.iter().enumerate() {
+                stmt.execute(params![
+                    sub_id,
+                    index as i64,
+                    cue.start_ms,
+                    cue.end_ms,
+                    cue.text
+                ])?;
+            }
         }
 
         tx.commit()
@@ -403,7 +433,7 @@ fn import_candidate(
 
     if let Err(error) = insert {
         let _ = fs::remove_file(&dest);
-        if let Some((sub_id, _, sub_ext)) = &subtitle_row {
+        if let Some((sub_id, _, sub_ext, _)) = &subtitle_row {
             let _ = fs::remove_file(media_dir.join(format!("{sub_id}.{sub_ext}")));
         }
         return Outcome::Failed(format!("入库失败：{error}"));
@@ -798,15 +828,27 @@ mod tests {
         assert!(path.starts_with("media/"));
         assert!(path.is_ascii(), "副本路径必须是纯 ASCII：{path}");
 
-        let (sub_path, sub_format): (String, String) = conn
+        let (sub_path, sub_format, line_count): (String, String, i64) = conn
             .query_row(
-                "SELECT path, format FROM subtitle WHERE media_id = ?1",
+                "SELECT path, format, line_count FROM subtitle WHERE media_id = ?1",
                 [&media_id],
-                |row| Ok((row.get(0)?, row.get(1)?)),
+                |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?)),
             )
             .unwrap();
         assert!(sub_path.is_ascii());
         assert_eq!(sub_format, "srt");
+        assert_eq!(line_count, 1);
+
+        // 句子必须在导入时就写进 cue 表，播放页才拿得到。
+        let cue_text: String = conn
+            .query_row(
+                "SELECT c.text FROM cue c JOIN subtitle s ON s.id = c.subtitle_id \
+                 WHERE s.media_id = ?1",
+                [&media_id],
+                |row| row.get(0),
+            )
+            .unwrap();
+        assert_eq!(cue_text, "hello");
 
         let copies: Vec<String> = fs::read_dir(&media_dir)
             .unwrap()

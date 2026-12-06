@@ -531,6 +531,51 @@ pub fn refresh_missing(conn: &Connection, root: &Path) -> Result<usize, AppError
     Ok(missing_count)
 }
 
+/// 修复历史数据：早先导入流程只写了 subtitle 行没写句子，
+/// 列表显示「已配字幕」但播放页没有可渲染的字幕。这里按磁盘副本重新解析补齐。
+/// 返回修复的字幕条数。
+pub fn repair_imported_subtitles(conn: &Connection, root: &Path) -> Result<usize, AppError> {
+    let rows: Vec<(String, String, String)> = {
+        let mut stmt = conn.prepare(
+            "SELECT s.id, s.path, s.format FROM subtitle s \
+             WHERE NOT EXISTS (SELECT 1 FROM cue c WHERE c.subtitle_id = s.id)",
+        )?;
+        stmt.query_map([], |row| {
+            Ok((
+                row.get::<_, String>(0)?,
+                row.get::<_, String>(1)?,
+                row.get::<_, String>(2)?,
+            ))
+        })?
+        .collect::<rusqlite::Result<Vec<_>>>()?
+    };
+
+    let mut repaired = 0;
+    for (subtitle_id, relative, format) in rows {
+        let path = root.join(&relative);
+        let Ok(bytes) = fs::read(&path) else {
+            // 副本不在就先跳过，等用户手工重新加载字幕。
+            continue;
+        };
+        let Ok(decoded) = subtitle::decode(&bytes, None) else {
+            continue;
+        };
+        let Ok(cues) = subtitle::parse(&decoded.text, &format) else {
+            continue;
+        };
+
+        let tx = conn.unchecked_transaction()?;
+        tx.execute(
+            "UPDATE subtitle SET line_count = ?2 WHERE id = ?1",
+            rusqlite::params![subtitle_id, cues.len() as i64],
+        )?;
+        insert_cues(&tx, &subtitle_id, &cues)?;
+        tx.commit()?;
+        repaired += 1;
+    }
+    Ok(repaired)
+}
+
 /// 把来源文件复制回 `media/` 内的原相对路径。写入前校验文件名与大小，
 /// 复制过程中重新计算哈希，与库内记录不一致时拒绝替换并清理临时文件。
 fn reimport_file(
