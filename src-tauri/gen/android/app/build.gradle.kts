@@ -20,7 +20,8 @@ android {
     defaultConfig {
         manifestPlaceholders["usesCleartextTraffic"] = "false"
         applicationId = "com.bingl.echo_loop"
-        minSdk = 24
+        // Android 8.0 / API 26 起：WebView 版本较新、SAF 行为一致，砍掉 24/25 的老兼容分支
+        minSdk = 26
         targetSdk = 37
         versionCode = tauriProperties.getProperty("tauri.android.versionCode", "1").toInt()
         versionName = tauriProperties.getProperty("tauri.android.versionName", "1.0")
@@ -56,6 +57,11 @@ android {
     }
     buildFeatures {
         buildConfig = true
+    }
+    lint {
+        // 本地项目不做发布前 lint 门禁：release 构建不再为 lint 拉一套额外依赖（离线/代理关闭时也能打包）
+        checkReleaseBuilds = false
+        abortOnError = false
     }
 }
 

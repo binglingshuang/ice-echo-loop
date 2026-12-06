@@ -10,6 +10,7 @@ import { LibraryPage } from "./pages/LibraryPage";
 import { PlayerPage } from "./pages/PlayerPage";
 import { SettingsPage } from "./pages/SettingsPage";
 import { ensureImportEvents } from "./ui/importStore";
+import { isAndroid, setOrientation } from "./lib/platform";
 import "./styles/app.css";
 
 function breadcrumbOf(route: Route): string[] {
@@ -39,6 +40,13 @@ function App() {
   useEffect(() => {
     void ensureImportEvents();
   }, []);
+
+  // Android：只有播放页允许旋转，素材库 / 设置 / 组件预览锁竖屏
+  useEffect(() => {
+    if (isAndroid()) {
+      setOrientation(route.page === "player" ? "auto" : "portrait");
+    }
+  }, [route.page]);
 
   return (
     <div className="app">
