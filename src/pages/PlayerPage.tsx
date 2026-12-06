@@ -11,6 +11,7 @@ import {
   ExternalLink,
   FileWarning,
   Maximize2,
+  Minimize2,
   MoreHorizontal,
   Pause,
   Play,
@@ -43,7 +44,7 @@ import { SubtitlePanel } from "../components/SubtitlePanel";
 import { SpeedControl } from "../components/SpeedControl";
 import { LoopControl } from "../components/LoopControl";
 import { useImportStore } from "../ui/importStore";
-import { isAndroid } from "../lib/platform";
+import { isAndroid, setImmersive, setOrientation } from "../lib/platform";
 import { cleanupSafStaging, pickSinglePath } from "../api/saf";
 import { resolveMediaSrc } from "../lib/mediaSrc";
 import { COMPACT_QUERY, LANDSCAPE_QUERY, useMediaQuery } from "../lib/useMediaQuery";
@@ -202,6 +203,10 @@ export function PlayerPage({ id }: PlayerPageProps) {
   const drawerMovedRef = useRef(false);
   const collapseDrawerOnTap =
     usePref("subtitle.drawer_collapse_on_tap") !== "false";
+  // 控制条显隐与全屏（M-08）：窄屏点画面切换控制条，播放中 3s 无操作自动隐藏
+  const [controlsShown, setControlsShown] = useState(true);
+  const [fullscreen, setFullscreen] = useState(false);
+  const hideTimerRef = useRef<number | null>(null);
   const [abA, setAbA] = useState<number | null>(null);
   const [abB, setAbB] = useState<number | null>(null);
   const [sentenceGapMs] = useState(() =>
@@ -286,6 +291,55 @@ export function PlayerPage({ id }: PlayerPageProps) {
       drawerDragRef.current = null;
     }
   }, [drawerMode]);
+
+  // 控制条自动隐藏（M-08）：只在窄屏、播放中、没有弹层或拖动时计时，3s 后收起来。
+  useEffect(() => {
+    if (!compact) {
+      clearHideTimer();
+      setControlsShown(true);
+      return;
+    }
+    if (
+      !playing ||
+      moreOpen ||
+      loopMenuOpen ||
+      scrubMs !== null ||
+      failed ||
+      lost ||
+      (playStatus === "no" && !attemptAnyway)
+    ) {
+      clearHideTimer();
+      return;
+    }
+    pokeControls();
+    return clearHideTimer;
+  }, [
+    compact,
+    playing,
+    moreOpen,
+    loopMenuOpen,
+    scrubMs,
+    failed,
+    lost,
+    playStatus,
+    attemptAnyway,
+  ]);
+
+  // 全屏（M-08）：隐藏标题栏与系统栏、锁横屏；退出时恢复自动旋转。
+  useEffect(() => {
+    if (!fullscreen) {
+      return;
+    }
+    const root = document.documentElement;
+    root.classList.add("is-immersive");
+    setImmersive(true);
+    setOrientation("landscape");
+    return () => {
+      root.classList.remove("is-immersive");
+      setImmersive(false);
+      setOrientation("auto");
+    };
+  }, [fullscreen]);
 
   // 底部控制条的实际高度：抽屉 bottom 与列表底部留白都按它算（字号 / 旋屏都会变）。
   useEffect(() => {
@@ -397,6 +451,11 @@ export function PlayerPage({ id }: PlayerPageProps) {
           // 只打开选择弹层，不再轮流切换模式。
           event.preventDefault();
           setLoopMenuOpen((value) => !value);
+          break;
+        case "f":
+        case "F":
+          event.preventDefault();
+          void toggleFullscreen();
           break;
         case "a":
         case "A":
@@ -904,6 +963,60 @@ export function PlayerPage({ id }: PlayerPageProps) {
 
     const index = Math.min(list.length - 1, target);
     seekToCue(list[index], { keepPlayState: true });
+  }
+
+  /** 清掉「3s 后收起控制条」的计时器（暂停、开弹层、离页都要清）。 */
+  function clearHideTimer() {
+    if (hideTimerRef.current != null) {
+      window.clearTimeout(hideTimerRef.current);
+      hideTimerRef.current = null;
+    }
+  }
+
+  /** 任何一次触摸都算「有操作」：立刻显示控制条并重新开始 3s 计时。 */
+  function pokeControls() {
+    setControlsShown(true);
+    clearHideTimer();
+    if (!compact) {
+      return;
+    }
+    hideTimerRef.current = window.setTimeout(() => {
+      // 弹层还开着（更多 / 循环 / 倍速）时先不收，等它关掉重新计时。
+      if (document.querySelector(".more-pop, .loop-pop, .speed-pop")) {
+        pokeControls();
+        return;
+      }
+      hideTimerRef.current = null;
+      setControlsShown(false);
+    }, 3000);
+  }
+
+  /** 点画面：显示 / 隐藏控制条（窄屏专用，桌面仍是点画面播放/暂停）。 */
+  function toggleControls() {
+    if (controlsShown) {
+      clearHideTimer();
+      setControlsShown(false);
+      return;
+    }
+    pokeControls();
+  }
+
+  /** 全屏（M-08）：手机上锁横屏 + 隐藏系统栏；桌面交给浏览器全屏 API。 */
+  async function toggleFullscreen() {
+    if (compact) {
+      setFullscreen((value) => !value);
+      return;
+    }
+    try {
+      if (document.fullscreenElement) {
+        await document.exitFullscreen();
+      } else {
+        await document.documentElement.requestFullscreen();
+      }
+    } catch (err) {
+      console.warn("[player] fullscreen failed", err);
+      toast.info("当前环境不支持全屏");
+    }
   }
 
   function togglePlay() {
@@ -1722,7 +1835,9 @@ export function PlayerPage({ id }: PlayerPageProps) {
     <div
       className={`player-page${resizing ? " is-resizing" : ""}${
         scrubMs !== null ? " is-scrubbing" : ""
-      }${landscape ? " is-landscape" : ""}`}
+      }${landscape ? " is-landscape" : ""}${
+        compact && !controlsShown ? " is-controls-hidden" : ""
+      }${fullscreen ? " is-fullscreen" : ""}`}
       style={
         {
           "--panel-w": `${panelWidth}px`,
@@ -1883,6 +1998,16 @@ export function PlayerPage({ id }: PlayerPageProps) {
                 }}
               />
 
+              {/* 窄屏：点画面显隐控制条（桌面仍是点画面播放/暂停，走 video 自己的 onClick） */}
+              {compact && (
+                <button
+                  type="button"
+                  className="stage-tap"
+                  aria-label={controlsShown ? "隐藏控制条" : "显示控制条"}
+                  onClick={toggleControls}
+                />
+              )}
+
               {!src && !failed && !probeBlocked && !lost && (
                 <div className="stage-hint">正在打开副本…</div>
               )}
@@ -2026,7 +2151,11 @@ export function PlayerPage({ id }: PlayerPageProps) {
             </div>
           </section>
 
-          <section className="console" ref={consoleRef}>
+          <section
+            className={`console${compact && !controlsShown ? " is-hidden" : ""}`}
+            ref={consoleRef}
+            onPointerDown={compact ? pokeControls : undefined}
+          >
             <div
               className="console-track"
               role="slider"
@@ -2187,8 +2316,9 @@ export function PlayerPage({ id }: PlayerPageProps) {
                   <button
                     type="button"
                     className="console-icon"
-                    title="全屏（后续任务接入）"
-                    disabled
+                    title="全屏（F）"
+                    aria-label="全屏"
+                    onClick={() => void toggleFullscreen()}
                   >
                     <Maximize2 size={14} />
                   </button>
@@ -2258,10 +2388,23 @@ export function PlayerPage({ id }: PlayerPageProps) {
                             {subtitle ? "替换字幕文件" : "加载字幕文件"}
                           </button>
 
-                          <button type="button" className="more-item" disabled>
-                            <Maximize2 size={15} />
-                            全屏
-                            <span className="more-soon">M-08</span>
+                          <button
+                            type="button"
+                            className="more-item"
+                            onClick={() => {
+                              setMoreOpen(false);
+                              void toggleFullscreen();
+                            }}
+                          >
+                            {fullscreen ? (
+                              <Minimize2 size={15} />
+                            ) : (
+                              <Maximize2 size={15} />
+                            )}
+                            {fullscreen ? "退出全屏" : "全屏"}
+                            <span className="more-soon">
+                              {fullscreen ? "横屏" : ""}
+                            </span>
                           </button>
                         </div>
                       </>

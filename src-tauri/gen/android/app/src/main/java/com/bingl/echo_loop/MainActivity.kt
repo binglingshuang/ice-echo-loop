@@ -8,6 +8,9 @@ import android.webkit.JavascriptInterface
 import android.webkit.WebView
 import androidx.activity.enableEdgeToEdge
 import androidx.activity.result.contract.ActivityResultContracts
+import androidx.core.view.WindowCompat
+import androidx.core.view.WindowInsetsCompat
+import androidx.core.view.WindowInsetsControllerCompat
 
 class MainActivity : TauriActivity() {
   private var safBridge: SafBridge? = null
@@ -78,6 +81,24 @@ class MainActivity : TauriActivity() {
       ActivityInfo.SCREEN_ORIENTATION_LANDSCAPE -> "landscape"
       ActivityInfo.SCREEN_ORIENTATION_LOCKED -> "locked"
       else -> "auto"
+    }
+
+    /**
+     * 全屏（M-08）：隐藏状态栏与导航条，边缘上划临时唤出。
+     * enableEdgeToEdge 已经把内容铺到系统栏下面，这里只切系统栏可见性。
+     */
+    @JavascriptInterface
+    fun setImmersive(on: Boolean) {
+      runOnUiThread {
+        val controller = WindowCompat.getInsetsController(window, window.decorView)
+        if (on) {
+          controller.systemBarsBehavior =
+            WindowInsetsControllerCompat.BEHAVIOR_SHOW_TRANSIENT_BARS_BY_SWIPE
+          controller.hide(WindowInsetsCompat.Type.systemBars())
+        } else {
+          controller.show(WindowInsetsCompat.Type.systemBars())
+        }
+      }
     }
   }
 }

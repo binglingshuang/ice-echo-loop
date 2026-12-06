@@ -582,6 +582,30 @@ h1 {
   place-items: center;
 }
 
+/*
+ * 窄屏的「点画面显隐控制条」透明层（M-08）：只在手机上渲染，
+ * 压在视频之上、报错浮层之下，避免把 stage-error 里的按钮挡住。
+ */
+.stage-tap {
+  position: absolute;
+  inset: 0;
+  z-index: 1;
+  display: block;
+  width: 100%;
+  padding: 0;
+  border: 0;
+  background: transparent;
+  -webkit-tap-highlight-color: transparent;
+  touch-action: manipulation;
+  cursor: pointer;
+}
+
+.stage-hint,
+.stage-error,
+.stage-banner {
+  z-index: 3;
+}
+
 .media-el {
   width: 100%;
   height: 100%;
@@ -2702,18 +2726,31 @@ kbd {
 
   .console {
     gap: 2px;
-    padding: 2px 6px 4px;
+    padding: 2px 4px 4px;
     border: 0;
     border-bottom: 1px solid var(--line-soft);
     border-radius: 0;
   }
 
   .console-track {
-    padding: 9px 0;
+    /* 手指拖拽：上下各留 12px，实际可拖高度 ~30px（M-08） */
+    padding: 12px 0;
   }
 
   .rail {
-    height: 5px;
+    height: 6px;
+  }
+
+  /* 触屏没有 hover，进度块常显并放大到 18px，拇指能看清也压得住 */
+  .rail .knob {
+    width: 18px;
+    height: 18px;
+    opacity: 1;
+  }
+
+  .rail-tip {
+    bottom: 22px;
+    font-size: 12px;
   }
 
   .splitter {
@@ -2738,7 +2775,7 @@ kbd {
     padding: 4px 10px 6px;
   }
 
-  /* ---- 紧凑控制条：主控留外面，次要项进「更多」 ---- */
+  /* ---- 紧凑控制条：主控留外面，次要项进「更多」；触控目标 ≥44px（M-08） ---- */
   .console-row.is-compact {
     flex-wrap: nowrap;
     gap: 2px;
@@ -2749,21 +2786,22 @@ kbd {
   }
 
   .console-row.is-compact .console-icon {
-    width: 40px;
-    height: 40px;
+    width: 44px;
+    height: 44px;
   }
 
   .console-row.is-compact .console-play {
-    width: 42px;
-    height: 42px;
+    width: 44px;
+    height: 44px;
   }
 
   .console-row.is-compact .console-time {
     flex: 0 1 auto;
-    min-width: 34px;
+    min-width: 0;
+    padding: 0 2px;
     overflow: hidden;
     color: var(--muted);
-    font-size: 11px;
+    font-size: 10px;
     text-overflow: ellipsis;
   }
 
@@ -2773,23 +2811,43 @@ kbd {
     display: none;
   }
 
-  /* 循环按钮：只留图标位大小的方块，隐藏快捷键提示 */
+  /* 循环按钮：只留图标位大小的方块（文案与快捷键提示收掉，44×44 触控面） */
   .console-row.is-compact .loop-btn {
-    height: 40px;
-    padding: 0 6px;
-    font-size: var(--font-xs);
+    width: 44px;
+    height: 44px;
+    padding: 0;
+    justify-content: center;
   }
 
+  .console-row.is-compact .loop-btn span,
   .console-row.is-compact .loop-btn kbd {
     display: none;
   }
 
   .console-row.is-compact .ctl-trigger {
-    width: 40px;
+    width: 44px;
     min-width: 0;
-    height: 40px;
+    height: 44px;
     padding: 0;
     font-size: 12px;
+  }
+
+  /* 弹层里的行高也放大到 44px，避免在手机上点偏 */
+  .loop-option {
+    min-height: 44px;
+  }
+
+  .pop-chips button {
+    height: 36px;
+  }
+
+  .round-btn {
+    width: 36px;
+    height: 36px;
+  }
+
+  .speed-range {
+    height: 28px;
   }
 
   .console-more {
@@ -3118,4 +3176,32 @@ kbd {
   .subtitle-panel {
     transition: none;
   }
+}
+
+/* ============ 控制条自动隐藏 / 沉浸全屏（M-08） ============ */
+
+/*
+ * 收起控制条：整条 display:none，控制条高度变 0（--console-h 由 ResizeObserver 实测），
+ * 画面带与字幕抽屉自然长到屏幕底，不留一条空白。
+ */
+.player-page.is-controls-hidden .console {
+  display: none;
+}
+
+/* 沉浸全屏：手机上隐藏标题栏与胶囊导航，播放页铺满整屏（系统栏由原生隐藏） */
+html.is-immersive .titlebar,
+html.is-immersive .sidebar {
+  display: none;
+}
+
+html.is-immersive .app,
+html.is-immersive .player-page {
+  padding: 0;
+}
+
+/* 全屏时去掉容器圆角与描边，画面贴边更像播放器 */
+.player-page.is-fullscreen .stage-shell,
+.player-page.is-fullscreen .console,
+.player-page.is-fullscreen .subtitle-panel {
+  border-radius: 0;
 }
