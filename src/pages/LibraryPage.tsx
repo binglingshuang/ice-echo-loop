@@ -688,7 +688,7 @@ export function LibraryPage({ view }: LibraryPageProps) {
           <span>素材</span>
           <span>时长</span>
           <span>最近播放</span>
-          <span />
+          <span className="col-actions">操作</span>
         </div>
       )}
 
@@ -842,7 +842,7 @@ export function LibraryPage({ view }: LibraryPageProps) {
                   </div>
 
                   <div className="actions">
-                    {item.missing ? (
+                    {item.missing && (
                       <button
                         type="button"
                         title="重新导入原始文件"
@@ -853,17 +853,6 @@ export function LibraryPage({ view }: LibraryPageProps) {
                         }}
                       >
                         <RotateCcw size={13} />
-                      </button>
-                    ) : (
-                      <button
-                        type="button"
-                        title="开始精听"
-                        onClick={(event) => {
-                          event.stopPropagation();
-                          void openPlayer(item);
-                        }}
-                      >
-                        <Play size={13} />
                       </button>
                     )}
                     <button

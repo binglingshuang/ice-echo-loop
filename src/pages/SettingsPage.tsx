@@ -27,7 +27,14 @@ import { Switch } from "../ui/Switch";
 import { toast } from "../ui/toast";
 import { resetPrefs, setPref, usePref } from "../ui/prefsStore";
 
-const APP_VERSION = "0.1.0";
+const APP_VERSION = __APP_VERSION__;
+
+function formatBuildTime(iso: string): string {
+  const date = new Date(iso);
+  if (Number.isNaN(date.getTime())) return iso;
+  const pad = (n: number) => String(n).padStart(2, "0");
+  return `${date.getFullYear()}-${pad(date.getMonth() + 1)}-${pad(date.getDate())} ${pad(date.getHours())}:${pad(date.getMinutes())}`;
+}
 
 type SectionId =
   | "playback"
@@ -708,6 +715,10 @@ export function SettingsPage() {
               <div className="about-card">
                 <div className="k">应用版本</div>
                 <div className="v">EchoLoop {APP_VERSION}</div>
+              </div>
+              <div className="about-card">
+                <div className="k">编译时间</div>
+                <div className="v">{formatBuildTime(__BUILD_TIME__)}</div>
               </div>
               <div className="about-card">
                 <div className="k">技术基座</div>

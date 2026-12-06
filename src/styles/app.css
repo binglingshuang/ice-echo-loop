@@ -1922,6 +1922,10 @@ h1 {
   letter-spacing: 0.06em;
 }
 
+.table-head .col-actions {
+  text-align: right;
+}
+
 .table-wrap {
   flex: 1;
   min-height: 0;
@@ -2036,22 +2040,11 @@ h1 {
   color: var(--muted);
 }
 
+/* 操作区常显：位置和功能一眼可见，不用先 hover 才知道这里有按钮。 */
 .actions {
   display: flex;
   justify-content: flex-end;
   gap: 2px;
-  opacity: 0;
-  transition: opacity 0.15s;
-}
-
-.table-row:hover .actions,
-.table-row:focus-within .actions {
-  opacity: 1;
-}
-
-/* 副本缺失的行常显操作区，「重新导入」不用先 hover 才找得到。 */
-.table-row.missing .actions {
-  opacity: 1;
 }
 
 .table-row.missing .actions button {
