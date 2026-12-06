@@ -14,11 +14,10 @@ pub struct Cue {
     pub text: String,
 }
 
-/// 解码结果：文本、实际使用的编码标签、是否疑似乱码。
+/// 解码结果：文本、是否疑似乱码。
 #[derive(Debug, Clone)]
 pub struct Decoded {
     pub text: String,
-    pub encoding: String,
     pub suspect: bool,
 }
 
@@ -70,7 +69,6 @@ pub fn decode(bytes: &[u8], forced: Option<&str>) -> Result<Decoded, AppError> {
     if let Ok(text) = std::str::from_utf8(bytes) {
         return Ok(Decoded {
             text: text.to_string(),
-            encoding: "utf-8".to_string(),
             suspect: false,
         });
     }
@@ -89,7 +87,7 @@ pub fn decode(bytes: &[u8], forced: Option<&str>) -> Result<Decoded, AppError> {
     Ok(finish(encoding.decode(bytes), &label))
 }
 
-fn finish(decoded: (std::borrow::Cow<'_, str>, &'static Encoding, bool), label: &str) -> Decoded {
+fn finish(decoded: (std::borrow::Cow<'_, str>, &'static Encoding, bool), _label: &str) -> Decoded {
     let (cow, _, had_errors) = decoded;
     let mut text = cow.into_owned();
     // 去掉残留的 BOM 字符，否则第一条时间会被判成未知行。
@@ -99,7 +97,6 @@ fn finish(decoded: (std::borrow::Cow<'_, str>, &'static Encoding, bool), label: 
     let suspect = had_errors || text.contains('\u{FFFD}');
     Decoded {
         text,
-        encoding: label.to_string(),
         suspect,
     }
 }
@@ -410,7 +407,6 @@ mod tests {
     fn decodes_gbk_and_utf8_with_bom() {
         let (gbk_bytes, _, _) = GB18030.encode("中文字幕测试");
         let decoded = decode(&gbk_bytes, None).unwrap();
-        assert_eq!(decoded.encoding, "gbk");
         assert_eq!(decoded.text, "中文字幕测试");
         assert!(!decoded.suspect);
 
