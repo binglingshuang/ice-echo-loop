@@ -134,6 +134,27 @@ export function SubtitlePanel({
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [cues]);
 
+  // 旋屏（竖屏上下结构 ↔ 横屏双栏）或拖窗口会改列宽，句子换行后行高随之变化：
+  // 宽度一变就按新宽度重测，滚动位置沿用浏览器保留的 scrollTop，不跳回顶部。
+  const listReady = !loading && subtitle != null && cues.length > 0;
+  const lastWidthRef = useRef(0);
+  useEffect(() => {
+    const element = scrollRef.current;
+    if (!element) {
+      return;
+    }
+    const observer = new ResizeObserver((entries) => {
+      const width = Math.round(entries[0].contentRect.width);
+      if (width === lastWidthRef.current) {
+        return;
+      }
+      lastWidthRef.current = width;
+      virtualizer.measure();
+    });
+    observer.observe(element);
+    return () => observer.disconnect();
+  }, [virtualizer, listReady]);
+
   useEffect(() => clearResumeTimer, []);
 
   function handleScroll() {

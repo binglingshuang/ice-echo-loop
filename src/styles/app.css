@@ -2904,3 +2904,89 @@ kbd {
     font-size: 10px;
   }
 }
+
+/* ============ 手机横屏双栏（M-06） ============ */
+
+/*
+ * 宽 ≥640 且宽大于高时，把 M-05 的「上画面下字幕」翻回桌面的「左画面、右字幕」：
+ * 字幕占 40%，控制条仍是紧凑版（横屏高度有限，放不下桌面那一整排）。
+ * 媒体查询与 `LANDSCAPE_QUERY` 逐字一致，改一处必须改另一处。
+ */
+@media (max-width: 959px) and (min-width: 640px) and (orientation: landscape) {
+  .player-page {
+    padding: 8px;
+  }
+
+  /* 分隔条在手机上隐藏，剩下的两个子项直接占两列 */
+  .player-main {
+    display: grid;
+    grid-template-columns: minmax(0, 1fr) 40%;
+    gap: 8px;
+  }
+
+  .player-left {
+    flex: 1 1 auto;
+    gap: 8px;
+  }
+
+  /* 画面不再按 16:9 撑高，改为吃掉左列剩余高度，超宽部分留黑边 */
+  .stage-shell {
+    flex: 1 1 auto;
+    aspect-ratio: auto;
+    max-height: none;
+    min-height: 0;
+    border: 1px solid var(--line);
+    border-radius: var(--radius-lg);
+  }
+
+  .stage-caption {
+    right: 3%;
+    bottom: 8px;
+    left: 3%;
+    max-height: 46%;
+  }
+
+  .console {
+    gap: 2px;
+    padding: 2px 8px 4px;
+    border: 1px solid var(--line);
+    border-radius: var(--radius-lg);
+  }
+
+  /* 横屏高度只够几行，字幕栏顶部信息压紧，底部提示让位给列表 */
+  .subtitle-panel {
+    flex: 1 1 auto;
+    border: 1px solid var(--line);
+    border-radius: var(--radius-lg);
+  }
+
+  .panel-head {
+    padding: 7px 10px 5px;
+  }
+
+  .panel-tools {
+    padding: 5px 8px;
+  }
+
+  .panel-offset {
+    padding: 3px 8px 5px;
+  }
+
+  .panel-foot {
+    display: none;
+  }
+
+  .cue-row {
+    padding: 7px 10px 7px 8px;
+  }
+
+  /* 「更多」在横屏改成一侧浮层：手机上弹层往下开会溢出屏幕底部 */
+  .more-pop {
+    position: fixed;
+    top: calc(env(safe-area-inset-top, 0px) + 8px);
+    right: calc(env(safe-area-inset-right, 0px) + 8px);
+    bottom: calc(env(safe-area-inset-bottom, 0px) + 8px);
+    width: min(300px, 46vw);
+    overflow-y: auto;
+  }
+}

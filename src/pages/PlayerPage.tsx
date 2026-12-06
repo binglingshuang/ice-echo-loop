@@ -46,7 +46,7 @@ import { useImportStore } from "../ui/importStore";
 import { isAndroid } from "../lib/platform";
 import { cleanupSafStaging, pickSinglePath } from "../api/saf";
 import { resolveMediaSrc } from "../lib/mediaSrc";
-import { COMPACT_QUERY, useMediaQuery } from "../lib/useMediaQuery";
+import { COMPACT_QUERY, LANDSCAPE_QUERY, useMediaQuery } from "../lib/useMediaQuery";
 import { findCueIndexAt } from "../lib/subtitle";
 import {
   LOOP_HINT,
@@ -178,6 +178,8 @@ export function PlayerPage({ id }: PlayerPageProps) {
   const [loopMenuOpen, setLoopMenuOpen] = useState(false);
   // 窄屏（<960）：控制条只留主控，次要项收进「更多」弹层（M-05）
   const compact = useMediaQuery(COMPACT_QUERY);
+  // 手机横屏（M-06）：同一套 DOM 换成「左画面、右字幕」双栏，控制条仍走紧凑版
+  const landscape = useMediaQuery(LANDSCAPE_QUERY);
   const [moreOpen, setMoreOpen] = useState(false);
   const [abA, setAbA] = useState<number | null>(null);
   const [abB, setAbB] = useState<number | null>(null);
@@ -249,6 +251,11 @@ export function PlayerPage({ id }: PlayerPageProps) {
   useEffect(() => {
     setMoreOpen(false);
   }, [id]);
+
+  // 旋屏会把布局从上下结构翻成双栏（或翻回去），弹层收掉再重新打开，避免挂在旧位置。
+  useEffect(() => {
+    setMoreOpen(false);
+  }, [landscape]);
 
   const waveBars = useMemo(
     () => buildWaveform(row?.title ?? row?.fileName ?? "", 56),
@@ -1576,7 +1583,7 @@ export function PlayerPage({ id }: PlayerPageProps) {
     <div
       className={`player-page${resizing ? " is-resizing" : ""}${
         scrubMs !== null ? " is-scrubbing" : ""
-      }`}
+      }${landscape ? " is-landscape" : ""}`}
       style={
         {
           "--panel-w": `${panelWidth}px`,
