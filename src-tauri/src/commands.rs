@@ -4,7 +4,7 @@
 use crate::db::{self, Db};
 use crate::error::AppError;
 use crate::models::{
-    AppPaths, CueRow, MediaCounts, MediaRow, StorageInfo, SubtitleLoadResult, SubtitleRow,
+    AppPaths, CueRow, MediaCounts, MediaRow, StorageInfo, SubtitleLoadResult, SubtitleRow, TagRow,
 };
 use crate::subtitle;
 use rusqlite::{Connection, OptionalExtension};
@@ -50,6 +50,7 @@ fn map_media(row: &rusqlite::Row<'_>) -> rusqlite::Result<MediaRow> {
         play_status: row.get("play_status")?,
         subtitle_id: row.get("subtitle_id")?,
         subtitle_line_count: row.get("subtitle_line_count")?,
+        tags: Vec::new(),
     })
 }
 
@@ -59,6 +60,36 @@ const MEDIA_SELECT: &str = "SELECT m.id, m.title, m.file_name, m.path, m.source_
      s.id AS subtitle_id, s.line_count AS subtitle_line_count \
      FROM media m LEFT JOIN subtitle s ON s.media_id = m.id";
 
+/// 一次性读出全部素材-标签关系，回填到行上。
+/// 比在 `MEDIA_SELECT` 里 GROUP_CONCAT 更直观，也避免列表查询被标签数量放大。
+fn attach_tags(conn: &Connection, rows: &mut [MediaRow]) -> rusqlite::Result<()> {
+    if rows.is_empty() {
+        return Ok(());
+    }
+
+    let mut stmt = conn.prepare(
+        "SELECT mt.media_id, t.name FROM media_tag mt \
+         JOIN tag t ON t.id = mt.tag_id \
+         ORDER BY t.name COLLATE NOCASE",
+    )?;
+    let pairs = stmt
+        .query_map([], |row| {
+            Ok((row.get::<_, String>(0)?, row.get::<_, String>(1)?))
+        })?
+        .collect::<rusqlite::Result<Vec<_>>>()?;
+
+    let mut grouped: HashMap<String, Vec<String>> = HashMap::new();
+    for (media_id, name) in pairs {
+        grouped.entry(media_id).or_default().push(name);
+    }
+    for row in rows.iter_mut() {
+        if let Some(tags) = grouped.remove(&row.id) {
+            row.tags = tags;
+        }
+    }
+    Ok(())
+}
+
 // ---------- media ----------
 
 #[tauri::command]
@@ -67,9 +98,10 @@ pub fn media_list(db: State<'_, Db>) -> Result<Vec<MediaRow>, AppError> {
         // 每次读列表前校验一次副本，删除或篡改副本后刷新即可看到「文件缺失」。
         refresh_missing(conn, &db.root)?;
         let mut stmt = conn.prepare(&format!("{MEDIA_SELECT} ORDER BY m.added_at DESC"))?;
-        let rows = stmt
+        let mut rows = stmt
             .query_map([], map_media)?
             .collect::<rusqlite::Result<Vec<_>>>()?;
+        attach_tags(conn, &mut rows)?;
         Ok(rows)
     })
 }
@@ -77,9 +109,12 @@ pub fn media_list(db: State<'_, Db>) -> Result<Vec<MediaRow>, AppError> {
 #[tauri::command]
 pub fn media_get(db: State<'_, Db>, id: String) -> Result<MediaRow, AppError> {
     with_conn(&db, |conn| {
-        conn.query_row(&format!("{MEDIA_SELECT} WHERE m.id = ?1"), [&id], map_media)
+        let mut row = conn
+            .query_row(&format!("{MEDIA_SELECT} WHERE m.id = ?1"), [&id], map_media)
             .optional()?
-            .ok_or_else(|| AppError::not_found("素材不存在"))
+            .ok_or_else(|| AppError::not_found("素材不存在"))?;
+        attach_tags(conn, std::slice::from_mut(&mut row))?;
+        Ok(row)
     })
 }
 
@@ -240,6 +275,123 @@ pub fn media_set_progress(
         )?;
         if changed == 0 {
             return Err(AppError::not_found("素材不存在"));
+        }
+        Ok(())
+    })
+}
+
+// ---------- tag ----------
+
+/// 标签名的清洗规则：去掉首尾空白与开头的 `#`，限制长度，并拒绝路径分隔符
+/// （标签会出现在路由里，带 `/` 会让筛选链接失效）。
+fn normalize_tag_name(raw: &str) -> Result<String, AppError> {
+    let name = raw.trim().trim_start_matches('#').trim();
+    if name.chars().count() > 24 {
+        return Err(AppError::invalid("标签最多 24 个字"));
+    }
+    if name.contains('/') || name.contains('\\') {
+        return Err(AppError::invalid("标签不能包含斜杠"));
+    }
+    Ok(name.to_string())
+}
+
+/// 全部标签及关联素材数，按名称排序；侧栏与标签选择器共用。
+#[tauri::command]
+pub fn tag_list(db: State<'_, Db>) -> Result<Vec<TagRow>, AppError> {
+    with_conn(&db, |conn| {
+        let mut stmt = conn.prepare(
+            "SELECT t.id, t.name, COUNT(mt.media_id) FROM tag t \
+             LEFT JOIN media_tag mt ON mt.tag_id = t.id \
+             GROUP BY t.id, t.name ORDER BY t.name COLLATE NOCASE",
+        )?;
+        let rows = stmt
+            .query_map([], |row| {
+                Ok(TagRow {
+                    id: row.get(0)?,
+                    name: row.get(1)?,
+                    media_count: row.get(2)?,
+                })
+            })?
+            .collect::<rusqlite::Result<Vec<_>>>()?;
+        Ok(rows)
+    })
+}
+
+/// 覆盖式设置某个素材的标签：传入完整标签列表，自动创建尚不存在的标签。
+/// 返回落库后的标签名（沿用已有标签的原始写法）。
+#[tauri::command]
+pub fn media_set_tags(
+    db: State<'_, Db>,
+    id: String,
+    tags: Vec<String>,
+) -> Result<Vec<String>, AppError> {
+    let mut cleaned: Vec<String> = Vec::new();
+    for raw in tags {
+        let name = normalize_tag_name(&raw)?;
+        if name.is_empty() {
+            continue;
+        }
+        if cleaned.iter().any(|existing| existing.eq_ignore_ascii_case(&name)) {
+            continue;
+        }
+        cleaned.push(name);
+    }
+    if cleaned.len() > 20 {
+        return Err(AppError::invalid("一个素材最多添加 20 个标签"));
+    }
+
+    with_conn(&db, |conn| {
+        let exists: i64 = conn.query_row(
+            "SELECT COUNT(*) FROM media WHERE id = ?1",
+            [&id],
+            |row| row.get(0),
+        )?;
+        if exists == 0 {
+            return Err(AppError::not_found("素材不存在"));
+        }
+
+        let tx = conn.unchecked_transaction()?;
+        tx.execute("DELETE FROM media_tag WHERE media_id = ?1", [&id])?;
+
+        let mut stored_names = Vec::new();
+        for name in &cleaned {
+            let existing: Option<(String, String)> = tx
+                .query_row("SELECT id, name FROM tag WHERE name = ?1", [name], |row| {
+                    Ok((row.get(0)?, row.get(1)?))
+                })
+                .optional()?;
+
+            let (tag_id, stored) = match existing {
+                Some((tag_id, stored)) => (tag_id, stored),
+                None => {
+                    let tag_id = Uuid::new_v4().to_string();
+                    tx.execute(
+                        "INSERT INTO tag (id, name, created_at) VALUES (?1, ?2, ?3)",
+                        rusqlite::params![tag_id, name, db::now_ms()],
+                    )?;
+                    (tag_id, name.clone())
+                }
+            };
+
+            tx.execute(
+                "INSERT OR IGNORE INTO media_tag (media_id, tag_id) VALUES (?1, ?2)",
+                rusqlite::params![id, tag_id],
+            )?;
+            stored_names.push(stored);
+        }
+
+        tx.commit()?;
+        Ok(stored_names)
+    })
+}
+
+/// 删除标签本身：`media_tag` 由外键级联清理，素材与副本不受影响。
+#[tauri::command]
+pub fn tag_delete(db: State<'_, Db>, id: String) -> Result<(), AppError> {
+    with_conn(&db, |conn| {
+        let changed = conn.execute("DELETE FROM tag WHERE id = ?1", [&id])?;
+        if changed == 0 {
+            return Err(AppError::not_found("标签不存在"));
         }
         Ok(())
     })

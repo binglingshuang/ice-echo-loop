@@ -1,16 +1,26 @@
 import { useEffect, useState } from "react";
 
-export type LibraryView = "all" | "recent";
+export type LibraryView = "all" | "recent" | "tag";
 
 export type Route =
-  | { page: "library"; view: LibraryView }
+  | { page: "library"; view: "all" | "recent" }
+  | { page: "library"; view: "tag"; tag: string }
   | { page: "settings" }
   | { page: "player"; id: string }
   | { page: "dev" };
 
+function decodeSegment(raw: string): string {
+  try {
+    return decodeURIComponent(raw);
+  } catch {
+    return raw;
+  }
+}
+
 function parseHash(hash: string): Route {
   const raw = hash.replace(/^#\/?/, "");
-  const [section, second] = raw.split("/");
+  const segments = raw.split("/");
+  const [section, second] = segments;
 
   if (section === "settings") {
     return { page: "settings" };
@@ -25,10 +35,18 @@ function parseHash(hash: string): Route {
   }
 
   if (section === "library") {
-    // 旧版本可能留下 #/library/unmatched，直接回落到「全部素材」。
     if (second === "recent") {
-      return { page: "library", view: second };
+      return { page: "library", view: "recent" };
     }
+    if (second === "tag") {
+      // 标签名里允许出现空格、中文，#/ 由 encodeURIComponent 编码；
+      // 仍按段拼接一次，兼容历史链接里未编码的字符。
+      const name = decodeSegment(segments.slice(2).join("/")).trim();
+      if (name) {
+        return { page: "library", view: "tag", tag: name };
+      }
+    }
+    // 旧版本可能留下 #/library/unmatched，直接回落到「全部素材」。
     return { page: "library", view: "all" };
   }
 
@@ -44,7 +62,9 @@ export function routeToHash(route: Route): string {
     case "player":
       return `#/player/${encodeURIComponent(route.id)}`;
     case "library":
-      return `#/library/${route.view}`;
+      return route.view === "tag"
+        ? `#/library/tag/${encodeURIComponent(route.tag)}`
+        : `#/library/${route.view}`;
   }
 }
 

@@ -1,8 +1,10 @@
 import { useEffect, useState } from "react";
-import { History, Library, Settings } from "lucide-react";
-import { mediaApi, type MediaCounts } from "../api";
+import { History, Library, Settings, Tag as TagIcon, X } from "lucide-react";
+import { mediaApi, tagApi, type MediaCounts, type TagRow } from "../api";
 import { navigate, type Route } from "../app/router";
+import { ConfirmDialog } from "../ui/ConfirmDialog";
 import { useImportStore } from "../ui/importStore";
+import { toast } from "../ui/toast";
 
 interface SidebarProps {
   route: Route;
@@ -24,7 +26,11 @@ function formatBytes(bytes: number): string {
 
 export function Sidebar({ route }: SidebarProps) {
   const version = useImportStore((state) => state.version);
+  const bump = useImportStore((state) => state.bump);
   const [counts, setCounts] = useState<MediaCounts | null>(null);
+  const [tags, setTags] = useState<TagRow[]>([]);
+  const [tagToDelete, setTagToDelete] = useState<TagRow | null>(null);
+  const [deleting, setDeleting] = useState(false);
 
   useEffect(() => {
     let disposed = false;
@@ -42,6 +48,54 @@ export function Sidebar({ route }: SidebarProps) {
       disposed = true;
     };
   }, [version]);
+
+  useEffect(() => {
+    let disposed = false;
+    tagApi
+      .list()
+      .then((next) => {
+        if (!disposed) {
+          setTags(
+            [...next].sort((a, b) => a.name.localeCompare(b.name, "zh-Hans-CN")),
+          );
+        }
+      })
+      .catch(() => {
+        // 错误提示已由 api 层统一处理。
+      });
+    return () => {
+      disposed = true;
+    };
+  }, [version]);
+
+  function isTagActive(tag: TagRow): boolean {
+    return (
+      route.page === "library" &&
+      route.view === "tag" &&
+      route.tag.toLowerCase() === tag.name.toLowerCase()
+    );
+  }
+
+  async function submitDeleteTag() {
+    if (!tagToDelete || deleting) {
+      return;
+    }
+    setDeleting(true);
+    try {
+      await tagApi.remove(tagToDelete.id);
+      const removed = tagToDelete;
+      setTagToDelete(null);
+      bump();
+      toast.success(`已删除标签「${removed.name}」`);
+      if (isTagActive(removed)) {
+        navigate({ page: "library", view: "all" });
+      }
+    } catch {
+      // 错误提示已由 api 层统一处理。
+    } finally {
+      setDeleting(false);
+    }
+  }
 
   return (
     <aside className="sidebar">
@@ -71,6 +125,42 @@ export function Sidebar({ route }: SidebarProps) {
         )}
       </button>
 
+      {tags.length > 0 && (
+        <>
+          <div className="nav-label">标签</div>
+          {tags.map((tag) => (
+            <div
+              key={tag.id}
+              className={`nav-item nav-item--tag${isTagActive(tag) ? " on" : ""}`}
+            >
+              <button
+                type="button"
+                className="nav-tag-main"
+                title={`只看「${tag.name}」`}
+                onClick={() =>
+                  navigate({ page: "library", view: "tag", tag: tag.name })
+                }
+              >
+                <TagIcon size={15} />
+                <span className="nav-tag-name">{tag.name}</span>
+                {tag.mediaCount > 0 && (
+                  <span className="nav-count">{tag.mediaCount}</span>
+                )}
+              </button>
+              <button
+                type="button"
+                className="nav-tag-del"
+                title={`删除标签「${tag.name}」`}
+                aria-label={`删除标签「${tag.name}」`}
+                onClick={() => setTagToDelete(tag)}
+              >
+                <X size={12} />
+              </button>
+            </div>
+          ))}
+        </>
+      )}
+
       <div className="nav-label">其他</div>
 
       <button
@@ -92,6 +182,20 @@ export function Sidebar({ route }: SidebarProps) {
         </div>
         <p>素材只保存在本机，手机与电脑互不同步。</p>
       </div>
+
+      <ConfirmDialog
+        open={tagToDelete != null}
+        title="删除标签"
+        description={
+          tagToDelete
+            ? `会删除标签「${tagToDelete.name}」，并从 ${tagToDelete.mediaCount} 个素材上移除；素材本身和副本不受影响。`
+            : undefined
+        }
+        confirmText={deleting ? "删除中…" : "删除标签"}
+        tone="danger"
+        onCancel={() => setTagToDelete(null)}
+        onConfirm={() => void submitDeleteTag()}
+      />
     </aside>
   );
 }

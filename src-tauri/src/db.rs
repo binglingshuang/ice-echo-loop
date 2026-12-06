@@ -15,7 +15,7 @@ use std::time::{SystemTime, UNIX_EPOCH};
 use tauri::{AppHandle, Manager};
 
 /// 当前数据库结构版本，写入 `PRAGMA user_version`。
-pub const SCHEMA_VERSION: i64 = 3;
+pub const SCHEMA_VERSION: i64 = 4;
 
 /// 自定义数据目录指针文件，固定放在默认应用数据目录下，
 /// 这样即使数据搬到别的盘，下次启动也知道去哪儿找。
@@ -90,6 +90,24 @@ CREATE TABLE IF NOT EXISTS window_state (
     id    INTEGER PRIMARY KEY CHECK (id = 1),
     state TEXT NOT NULL
 );
+"#;
+
+/// v4：素材标签。`tag` 保存标签本身，`media_tag` 保存素材与标签的多对多关系；
+/// 名称用 `NOCASE` 去重（对中文无影响，但能避免 `Lesson` / `lesson` 各存一份）。
+const SCHEMA_V4: &str = r#"
+CREATE TABLE IF NOT EXISTS tag (
+    id         TEXT PRIMARY KEY,
+    name       TEXT NOT NULL UNIQUE COLLATE NOCASE,
+    created_at INTEGER NOT NULL
+);
+
+CREATE TABLE IF NOT EXISTS media_tag (
+    media_id TEXT NOT NULL REFERENCES media(id) ON DELETE CASCADE,
+    tag_id   TEXT NOT NULL REFERENCES tag(id) ON DELETE CASCADE,
+    PRIMARY KEY (media_id, tag_id)
+);
+
+CREATE INDEX IF NOT EXISTS idx_media_tag_tag ON media_tag (tag_id);
 "#;
 
 /// 首次启动写入的默认偏好（已存在的 key 不覆盖）。
@@ -209,6 +227,12 @@ pub fn migrate(conn: &Connection) -> rusqlite::Result<()> {
 
     if version < 3 {
         conn.execute_batch(SCHEMA_V3)?;
+        conn.pragma_update(None, "user_version", 3)?;
+        version = 3;
+    }
+
+    if version < 4 {
+        conn.execute_batch(SCHEMA_V4)?;
         conn.pragma_update(None, "user_version", SCHEMA_VERSION)?;
     }
 
@@ -404,7 +428,15 @@ mod tests {
 
         assert_eq!(
             tables,
-            vec!["cue", "media", "preference", "subtitle", "window_state"]
+            vec![
+                "cue",
+                "media",
+                "media_tag",
+                "preference",
+                "subtitle",
+                "tag",
+                "window_state"
+            ]
         );
 
         let indexes: Vec<String> = conn
@@ -423,6 +455,7 @@ mod tests {
                 "idx_cue_subtitle_index",
                 "idx_media_hash",
                 "idx_media_last_played",
+                "idx_media_tag_tag",
                 "idx_subtitle_media",
             ]
         );
@@ -661,6 +694,56 @@ mod tests {
             .query_row("SELECT COUNT(*) FROM cue", [], |r| r.get(0))
             .unwrap();
         assert_eq!(cues, 0);
+    }
+
+    #[test]
+    fn media_tag_links_cascade_with_both_sides() {
+        let conn = memory_db();
+        conn.execute(
+            "INSERT INTO media (id, title, file_name, path, type, added_at) \
+             VALUES ('m1', 'lesson', 'abc.mp4', 'media/abc.mp4', 'video', 0)",
+            [],
+        )
+        .unwrap();
+        conn.execute(
+            "INSERT INTO tag (id, name, created_at) VALUES ('t1', 'Lesson', 0)",
+            [],
+        )
+        .unwrap();
+        conn.execute(
+            "INSERT INTO media_tag (media_id, tag_id) VALUES ('m1', 't1')",
+            [],
+        )
+        .unwrap();
+
+        // 重名标签（大小写不同）会被唯一约束挡住：NOCASE 只在同名时冲突。
+        let dup = conn.execute(
+            "INSERT INTO tag (id, name, created_at) VALUES ('t2', 'lesson', 0)",
+            [],
+        );
+        assert!(dup.is_err(), "大小写不同的同名标签不应重复插入");
+
+        conn.execute("DELETE FROM tag WHERE id = 't1'", []).unwrap();
+        let links: i64 = conn
+            .query_row("SELECT COUNT(*) FROM media_tag", [], |r| r.get(0))
+            .unwrap();
+        assert_eq!(links, 0, "删除标签应级联清理关联");
+
+        conn.execute(
+            "INSERT INTO tag (id, name, created_at) VALUES ('t3', '听力', 0)",
+            [],
+        )
+        .unwrap();
+        conn.execute(
+            "INSERT INTO media_tag (media_id, tag_id) VALUES ('m1', 't3')",
+            [],
+        )
+        .unwrap();
+        conn.execute("DELETE FROM media WHERE id = 'm1'", []).unwrap();
+        let links: i64 = conn
+            .query_row("SELECT COUNT(*) FROM media_tag", [], |r| r.get(0))
+            .unwrap();
+        assert_eq!(links, 0, "删除素材应级联清理关联");
     }
 
     /// D-42 性能验收：10 万句的读取 + 序列化耗时。

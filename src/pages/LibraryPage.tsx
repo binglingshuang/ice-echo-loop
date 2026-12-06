@@ -19,6 +19,7 @@ import { probePlayability } from "../lib/playability";
 import { resolveMediaSrc } from "../lib/mediaSrc";
 import { isAndroid } from "../lib/platform";
 import { cleanupSafStaging, pickSinglePath } from "../api/saf";
+import { TagEditorDialog } from "../components/TagEditorDialog";
 import { Button } from "../ui/Button";
 import { ConfirmDialog } from "../ui/ConfirmDialog";
 import { Tag } from "../ui/Tag";
@@ -28,9 +29,11 @@ import { getPref, setPref } from "../ui/prefsStore";
 
 interface LibraryPageProps {
   view: LibraryView;
+  /** `view === "tag"` 时要筛选的标签名。 */
+  tag?: string;
 }
 
-const COPY: Record<LibraryView, { title: string; sub: string; empty: string }> = {
+const COPY: Record<"all" | "recent", { title: string; sub: string; empty: string }> = {
   all: {
     title: "素材库",
     sub: "全部为本地文件",
@@ -141,7 +144,10 @@ function formatSize(bytes: number): string {
   return `${Math.max(1, Math.round(bytes / 1024))} KB`;
 }
 
-function filterByView(items: MediaRow[], view: LibraryView): MediaRow[] {
+function filterByView(
+  items: MediaRow[],
+  view: "all" | "recent",
+): MediaRow[] {
   if (view === "recent") {
     return items.filter((item) => item.lastPlayedAt != null);
   }
@@ -154,8 +160,15 @@ function filterByView(items: MediaRow[], view: LibraryView): MediaRow[] {
  */
 const scrollMemory: Record<string, number> = {};
 
-export function LibraryPage({ view }: LibraryPageProps) {
-  const copy = COPY[view];
+export function LibraryPage({ view, tag }: LibraryPageProps) {
+  const copy =
+    view === "tag"
+      ? {
+          title: tag ? `#${tag}` : "标签",
+          sub: "按标签筛选",
+          empty: "这个标签下还没有素材",
+        }
+      : COPY[view];
   const version = useImportStore((state) => state.version);
   const importRunning = useImportStore((state) => state.status === "running");
   const startImport = useImportStore((state) => state.start);
@@ -179,6 +192,9 @@ export function LibraryPage({ view }: LibraryPageProps) {
     null,
   );
   const [renameTarget, setRenameTarget] = useState<MediaRow | null>(null);
+  const [tagTarget, setTagTarget] = useState<MediaRow | null>(null);
+  /** 滚动位置按视图记住；不同标签各记一份。 */
+  const scrollKey = view === "tag" ? `tag:${tag ?? ""}` : view;
   const [renameValue, setRenameValue] = useState("");
   const [confirmTarget, setConfirmTarget] = useState<{
     item: MediaRow;
@@ -333,14 +349,23 @@ export function LibraryPage({ view }: LibraryPageProps) {
     if (!element) {
       return;
     }
-    const target = scrollMemory[view] ?? 0;
+    const target = scrollMemory[scrollKey] ?? 0;
     const frame = requestAnimationFrame(() => {
       element.scrollTop = target;
     });
     return () => cancelAnimationFrame(frame);
-  }, [loading, view]);
+  }, [loading, scrollKey]);
 
-  const inView = filterByView(items, view);
+  const inView =
+    view === "tag"
+      ? items.filter(
+          (item) =>
+            tag != null &&
+            item.tags.some(
+              (name) => name.toLowerCase() === tag.toLowerCase(),
+            ),
+        )
+      : filterByView(items, view);
   const keyword = query.trim().toLowerCase();
   const searched = keyword
     ? inView.filter(
@@ -760,7 +785,7 @@ export function LibraryPage({ view }: LibraryPageProps) {
           className="table-wrap"
           ref={scrollRef}
           onScroll={(event) => {
-            scrollMemory[view] = event.currentTarget.scrollTop;
+            scrollMemory[scrollKey] = event.currentTarget.scrollTop;
           }}
         >
           <div
@@ -810,6 +835,14 @@ export function LibraryPage({ view }: LibraryPageProps) {
                           : ""}
                       </div>
                       <div className="cell-tags">
+                        {item.tags.slice(0, 2).map((name) => (
+                          <Tag key={name} variant="accent">
+                            {name}
+                          </Tag>
+                        ))}
+                        {item.tags.length > 2 && (
+                          <Tag variant="accent">+{item.tags.length - 2}</Tag>
+                        )}
                         {item.missing && <Tag variant="err">文件缺失</Tag>}
                         {item.subtitleId ? (
                           <Tag variant="ok">
@@ -896,6 +929,15 @@ export function LibraryPage({ view }: LibraryPageProps) {
                 onClick={() => void pickSubtitle(item)}
               >
                 {item.subtitleId ? "替换字幕…" : "加载字幕…"}
+              </button>
+              <button
+                type="button"
+                onClick={() => {
+                  setTagTarget(item);
+                  setMenu(null);
+                }}
+              >
+                {item.tags.length > 0 ? "编辑标签…" : "添加标签…"}
               </button>
               <button type="button" onClick={() => openRename(item)}>
                 重命名
@@ -990,6 +1032,22 @@ export function LibraryPage({ view }: LibraryPageProps) {
             </div>
           </div>
         </div>
+      )}
+
+      {tagTarget && (
+        <TagEditorDialog
+          item={tagTarget}
+          onClose={() => setTagTarget(null)}
+          onSaved={(tags) => {
+            setItems((prev) =>
+              prev.map((row) =>
+                row.id === tagTarget.id ? { ...row, tags } : row,
+              ),
+            );
+            // 侧栏的标签列表与计数也要跟着刷新。
+            bump();
+          }}
+        />
       )}
     </div>
   );

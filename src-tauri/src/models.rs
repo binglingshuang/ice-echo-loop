@@ -28,6 +28,17 @@ pub struct MediaRow {
     pub play_status: Option<String>,
     pub subtitle_id: Option<String>,
     pub subtitle_line_count: Option<i64>,
+    /// 该素材的标签名，按名称排序。
+    pub tags: Vec<String>,
+}
+
+/// 标签 + 关联素材数，供侧栏与标签选择器使用。
+#[derive(Debug, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct TagRow {
+    pub id: String,
+    pub name: String,
+    pub media_count: i64,
 }
 
 #[derive(Debug, Serialize)]

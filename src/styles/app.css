@@ -292,6 +292,77 @@ button {
   color: var(--accent-text);
 }
 
+/* 标签行：主体可点击筛选，右侧删除按钮悬停才出现，避免误触。 */
+.nav-item--tag {
+  gap: 0;
+  padding: 0;
+}
+
+.nav-tag-main {
+  display: flex;
+  flex: 1;
+  gap: 9px;
+  align-items: center;
+  min-width: 0;
+  height: 100%;
+  padding: 0 10px;
+  border-radius: var(--radius-md);
+  color: inherit;
+  font-size: 12.5px;
+  text-align: left;
+}
+
+.nav-tag-main svg {
+  flex: 0 0 auto;
+  color: var(--muted);
+}
+
+.nav-item--tag.on .nav-tag-main svg {
+  color: var(--accent-text);
+}
+
+.nav-tag-name {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.nav-tag-del {
+  display: grid;
+  flex: 0 0 auto;
+  width: 22px;
+  height: 22px;
+  margin-right: 6px;
+  border-radius: 6px;
+  color: var(--muted);
+  opacity: 0;
+  place-items: center;
+  transition: 0.15s;
+}
+
+.nav-item--tag:hover .nav-tag-del,
+.nav-item--tag.on .nav-tag-del {
+  opacity: 1;
+}
+
+.nav-tag-del:hover {
+  background: var(--err-bg);
+  color: var(--err-text);
+}
+
+.nav-tag-del:focus-visible,
+.nav-tag-main:focus-visible {
+  outline: none;
+  box-shadow: var(--focus-ring);
+}
+
+/* 触屏没有 hover，标签删除按钮常显，避免无法删除标签。 */
+@media (max-width: 959px) {
+  .nav-tag-del {
+    opacity: 1;
+  }
+}
+
 .side-foot {
   margin-top: auto;
   padding: var(--space-3) 10px;

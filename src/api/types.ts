@@ -22,6 +22,15 @@ export interface MediaRow {
   playStatus: PlayStatus | null;
   subtitleId: string | null;
   subtitleLineCount: number | null;
+  /** 素材标签，按名称排序；一个素材可以有多个。 */
+  tags: string[];
+}
+
+/** 标签 + 关联素材数。 */
+export interface TagRow {
+  id: string;
+  name: string;
+  mediaCount: number;
 }
 
 export interface MediaCounts {

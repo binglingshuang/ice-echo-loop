@@ -25,7 +25,11 @@ function breadcrumbOf(route: Route): string[] {
     case "library":
       return [
         "素材库",
-        route.view === "recent" ? "最近播放" : "全部素材",
+        route.view === "recent"
+          ? "最近播放"
+          : route.view === "tag"
+            ? `标签：${route.tag}`
+            : "全部素材",
       ];
   }
 }
@@ -88,7 +92,12 @@ function App() {
         {route.page !== "player" && <Sidebar route={route} />}
 
         <div className="content">
-          {route.page === "library" && <LibraryPage view={route.view} />}
+          {route.page === "library" && (
+            <LibraryPage
+              view={route.view}
+              tag={route.view === "tag" ? route.tag : undefined}
+            />
+          )}
           {route.page === "player" && <PlayerPage id={route.id} />}
           {route.page === "settings" && <SettingsPage />}
           {route.page === "dev" &&

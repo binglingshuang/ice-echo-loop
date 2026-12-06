@@ -458,3 +458,103 @@
   border-color: var(--accent);
   box-shadow: var(--focus-ring);
 }
+
+/* 标签编辑对话框 */
+.tag-dialog {
+  width: min(460px, calc(100vw - 48px));
+}
+
+.tag-edit-list {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+  align-items: center;
+  min-height: 34px;
+  padding: 7px 8px;
+  margin-bottom: var(--space-2);
+  border: 1px solid var(--line-soft);
+  border-radius: 9px;
+  background: var(--control-bg);
+}
+
+.tag-empty {
+  color: var(--muted);
+  font-size: 11.5px;
+}
+
+.tag-chip {
+  display: inline-flex;
+  gap: 4px;
+  align-items: center;
+  height: 24px;
+  padding: 0 6px 0 9px;
+  border: 1px solid color-mix(in srgb, var(--accent) 28%, transparent);
+  border-radius: var(--radius-pill);
+  background: var(--accent-soft);
+  color: var(--accent-text);
+  font-size: 11.5px;
+}
+
+.tag-chip button {
+  display: grid;
+  width: 16px;
+  height: 16px;
+  border-radius: 50%;
+  color: inherit;
+  opacity: 0.65;
+  place-items: center;
+}
+
+.tag-chip button:hover {
+  background: color-mix(in srgb, var(--accent) 18%, transparent);
+  opacity: 1;
+}
+
+.tag-input-row {
+  display: flex;
+  gap: var(--space-2);
+  align-items: center;
+}
+
+.tag-input-row .ui-input {
+  flex: 1;
+  margin: 0;
+}
+
+.tag-suggest {
+  margin-top: var(--space-4);
+}
+
+.tag-suggest-label {
+  display: block;
+  margin-bottom: 6px;
+  color: var(--muted);
+  font-size: 10.5px;
+}
+
+.tag-suggest-list {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+  max-height: 128px;
+  overflow-y: auto;
+}
+
+.tag-suggest-list button {
+  height: 24px;
+  padding: 0 9px;
+  border: 1px solid var(--line);
+  border-radius: var(--radius-pill);
+  background: var(--control-bg);
+  color: var(--text-2);
+  font-size: 11.5px;
+}
+
+.tag-suggest-list button:hover {
+  border-color: var(--accent);
+  color: var(--text);
+}
+
+.tag-dialog .ui-dialog-actions {
+  margin-top: var(--space-5);
+}
