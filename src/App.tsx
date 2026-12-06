@@ -1,5 +1,5 @@
-import { useEffect } from "react";
-import { useRoute, type Route } from "./app/router";
+import { useEffect, useState } from "react";
+import { navigate, useRoute, type Route } from "./app/router";
 import { Sidebar } from "./components/Sidebar";
 import { TitleBar } from "./components/TitleBar";
 import { ToastHost } from "./components/ToastHost";
@@ -10,7 +10,8 @@ import { LibraryPage } from "./pages/LibraryPage";
 import { PlayerPage } from "./pages/PlayerPage";
 import { SettingsPage } from "./pages/SettingsPage";
 import { ensureImportEvents } from "./ui/importStore";
-import { isAndroid, setOrientation } from "./lib/platform";
+import { ConfirmDialog } from "./ui/ConfirmDialog";
+import { exitApp, isAndroid, pushBackHandler, setOrientation } from "./lib/platform";
 import "./styles/app.css";
 
 function breadcrumbOf(route: Route): string[] {
@@ -36,6 +37,8 @@ function breadcrumbOf(route: Route): string[] {
 function App() {
   const route = useRoute();
   const showDevPage = route.page === "dev" && import.meta.env.DEV;
+  // Android 返回键：库页再按一次要弹「退出应用？」（M-10）
+  const [exitConfirm, setExitConfirm] = useState(false);
 
   useEffect(() => {
     void ensureImportEvents();
@@ -47,6 +50,34 @@ function App() {
       setOrientation(route.page === "player" ? "auto" : "portrait");
     }
   }, [route.page]);
+
+  // 返回键逐层：退出确认 > 播放页→库 > 设置/预览→库 > 库页弹退出确认。
+  // 页面内更细的一层（全屏等）由播放页自己 push，先于这里响应。
+  useEffect(
+    () =>
+      pushBackHandler(() => {
+        // 有确认框 / 输入框打开时，返回键等同于「取消」，不离开当前页。
+        if (document.querySelector(".ui-dialog-overlay")) {
+          window.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape" }));
+          return true;
+        }
+        if (exitConfirm) {
+          setExitConfirm(false);
+          return true;
+        }
+        if (route.page === "player") {
+          navigate({ page: "library", view: "all" });
+          return true;
+        }
+        if (route.page === "settings" || route.page === "dev") {
+          navigate({ page: "library", view: "all" });
+          return true;
+        }
+        setExitConfirm(true);
+        return true;
+      }),
+    [route, exitConfirm],
+  );
 
   return (
     <div className="app">
@@ -72,6 +103,22 @@ function App() {
       <ToastHost />
       <ImportProgressDialog />
       <DropOverlay />
+
+      {exitConfirm && (
+        <ConfirmDialog
+          open
+          title="退出应用？"
+          description="退出后不会在后台继续播放；素材库、字幕绑定与播放进度都会保留，下次打开接着用。"
+          confirmText="退出"
+          cancelText="继续使用"
+          tone="danger"
+          onCancel={() => setExitConfirm(false)}
+          onConfirm={() => {
+            setExitConfirm(false);
+            exitApp();
+          }}
+        />
+      )}
     </div>
   );
 }

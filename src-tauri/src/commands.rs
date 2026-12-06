@@ -985,7 +985,7 @@ pub fn cache_clear(db: State<'_, Db>) -> Result<i64, AppError> {
     let mut freed: i64 = 0;
     for entry in fs::read_dir(&cache_dir)?.flatten() {
         let path = entry.path();
-        let size = dir_size_recursive(&path);
+        let size = path_size(&path);
         let result = if path.is_dir() {
             fs::remove_dir_all(&path)
         } else {
@@ -1000,6 +1000,58 @@ pub fn cache_clear(db: State<'_, Db>) -> Result<i64, AppError> {
             }
         }
     }
+    Ok(freed)
+}
+
+/// 单个路径的占用：目录递归求和，普通文件直接取长度。
+fn path_size(path: &Path) -> i64 {
+    match fs::metadata(path) {
+        Ok(meta) if meta.is_dir() => dir_size_recursive(path),
+        Ok(meta) => meta.len() as i64,
+        Err(_) => 0,
+    }
+}
+
+/// 删掉 `media/` 下的全部副本，返回释放的字节数。
+///
+/// 只要有一个文件删不掉就整批报错（此时还没动数据库），
+/// 避免出现「库里已清空、磁盘上还留着孤儿文件」的半完成状态。
+fn clear_media_files(media_dir: &Path) -> Result<i64, AppError> {
+    fs::create_dir_all(media_dir)?;
+    let mut freed: i64 = 0;
+    for entry in fs::read_dir(media_dir)?.flatten() {
+        let path = entry.path();
+        let size = path_size(&path);
+        let result = if path.is_dir() {
+            fs::remove_dir_all(&path)
+        } else {
+            fs::remove_file(&path)
+        };
+        match result {
+            Ok(()) => freed += size,
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
+            Err(error) => {
+                eprintln!("[media] 清理失败 {path:?}: {error}");
+                return Err(AppError::new(
+                    "io_error",
+                    "部分素材文件正在使用中，无法删除，请退出播放后再试",
+                ));
+            }
+        }
+    }
+    Ok(freed)
+}
+
+/// 清理全部已导入素材（副本 + 字幕 + 库内记录），偏好与播放设置不动。
+/// 只影响应用自己的副本，不会碰手机 / 电脑上的原文件。
+#[tauri::command]
+pub fn media_clear_all(db: State<'_, Db>) -> Result<i64, AppError> {
+    let freed = clear_media_files(&db.media_dir())?;
+    // subtitle / cue 通过外键 ON DELETE CASCADE 一起清掉。
+    with_conn(&db, |conn| {
+        conn.execute("DELETE FROM media", [])?;
+        Ok(())
+    })?;
     Ok(freed)
 }
 
@@ -1225,5 +1277,61 @@ mod tests {
 
         drop(fs::remove_dir_all(&current));
         drop(fs::remove_dir_all(&target));
+    }
+
+    #[test]
+    fn clear_media_files_removes_copies_and_reports_size() {
+        let root = temp_dir("clear-media");
+        let media_dir = root.join("media");
+        fs::create_dir_all(media_dir.join("nested")).unwrap();
+        fs::write(media_dir.join("a.mp4"), vec![7u8; 1024]).unwrap();
+        fs::write(media_dir.join("a.srt"), vec![7u8; 100]).unwrap();
+        fs::write(media_dir.join("nested/b.mp3"), vec![7u8; 256]).unwrap();
+
+        let freed = clear_media_files(&media_dir).unwrap();
+        assert_eq!(freed, 1024 + 100 + 256);
+        assert_eq!(fs::read_dir(&media_dir).unwrap().count(), 0, "应清空 media 目录");
+
+        // 目录本来就空时返回 0，不报错（重复点击不会失败）。
+        assert_eq!(clear_media_files(&media_dir).unwrap(), 0);
+
+        drop(fs::remove_dir_all(&root));
+    }
+
+    #[test]
+    fn clearing_media_rows_cascades_to_subtitle_and_cue() {
+        let root = temp_dir("clear-rows");
+        fs::create_dir_all(root.join("media")).unwrap();
+        let conn = db::open(&root.join("echoloop.db")).unwrap();
+        conn.execute(
+            "INSERT INTO media (id, title, file_name, path, type, size, added_at) \
+             VALUES ('m1', 'm1', 'm1.mp4', 'media/m1.mp4', 'video', 10, 0)",
+            [],
+        )
+        .unwrap();
+        conn.execute(
+            "INSERT INTO subtitle (id, media_id, path, format, line_count) \
+             VALUES ('s1', 'm1', 'media/m1.srt', 'srt', 1)",
+            [],
+        )
+        .unwrap();
+        conn.execute(
+            "INSERT INTO cue (subtitle_id, \"index\", start_ms, end_ms, text) \
+             VALUES ('s1', 0, 0, 1000, 'hello')",
+            [],
+        )
+        .unwrap();
+
+        conn.execute("DELETE FROM media", []).unwrap();
+
+        for table in ["media", "subtitle", "cue"] {
+            let count: i64 = conn
+                .query_row(&format!("SELECT COUNT(*) FROM {table}"), [], |row| row.get(0))
+                .unwrap();
+            assert_eq!(count, 0, "{table} 应被级联清空");
+        }
+
+        drop(conn);
+        drop(fs::remove_dir_all(&root));
     }
 }

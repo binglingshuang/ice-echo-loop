@@ -7,6 +7,8 @@ export const fsApi = {
   storageInfo: () => call<StorageInfo>("storage_info"),
   /** 清空缓存目录，返回释放的字节数。 */
   clearCache: () => call<number>("cache_clear"),
+  /** 清理全部已导入素材（副本 + 字幕 + 库内记录），返回释放的字节数。 */
+  clearMedia: () => call<number>("media_clear_all"),
   /** 用资源管理器打开应用数据目录。 */
   openDataDir: () => call<void>("fs_open_data_dir"),
   /** 切换数据目录（切换后为全新空数据，需重启生效）。 */

@@ -44,7 +44,7 @@ import { SubtitlePanel } from "../components/SubtitlePanel";
 import { SpeedControl } from "../components/SpeedControl";
 import { LoopControl } from "../components/LoopControl";
 import { useImportStore } from "../ui/importStore";
-import { isAndroid, setImmersive, setOrientation } from "../lib/platform";
+import { isAndroid, onNativePause, pushBackHandler, setImmersive, setOrientation } from "../lib/platform";
 import { cleanupSafStaging, pickSinglePath } from "../api/saf";
 import { resolveMediaSrc } from "../lib/mediaSrc";
 import { COMPACT_QUERY, LANDSCAPE_QUERY, useMediaQuery } from "../lib/useMediaQuery";
@@ -340,6 +340,55 @@ export function PlayerPage({ id }: PlayerPageProps) {
       setOrientation("auto");
     };
   }, [fullscreen]);
+
+  // 系统返回键（M-10）：先关弹层 / 收抽屉 / 退全屏，都不适用时交回全局（回素材库）。
+  useEffect(
+    () =>
+      pushBackHandler(() => {
+        if (moreOpen) {
+          setMoreOpen(false);
+          return true;
+        }
+        if (loopMenuOpen) {
+          setLoopMenuOpen(false);
+          return true;
+        }
+        if (drawerMode && drawerOpen) {
+          setDrawerOpen(false);
+          return true;
+        }
+        if (fullscreen) {
+          void toggleFullscreen();
+          return true;
+        }
+        return false;
+      }, 10),
+    [moreOpen, loopMenuOpen, drawerMode, drawerOpen, fullscreen],
+  );
+
+  // 切后台 / 拔耳机 / 来电（M-10）：一律先暂停，不做后台音频播放；
+  // 回到前台只把控制条亮出来，由用户自己继续，不自动续播。
+  useEffect(() => {
+    const pauseNow = () => {
+      const element = videoRef.current;
+      if (element && !element.paused) {
+        element.pause();
+      }
+    };
+    const offNative = onNativePause(pauseNow);
+    const onVisibility = () => {
+      if (document.hidden) {
+        pauseNow();
+      } else {
+        setControlsShown(true);
+      }
+    };
+    document.addEventListener("visibilitychange", onVisibility);
+    return () => {
+      offNative();
+      document.removeEventListener("visibilitychange", onVisibility);
+    };
+  }, []);
 
   // 底部控制条的实际高度：抽屉 bottom 与列表底部留白都按它算（字号 / 旋屏都会变）。
   useEffect(() => {

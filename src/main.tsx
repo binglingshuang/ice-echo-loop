@@ -2,9 +2,13 @@ import React from "react";
 import ReactDOM from "react-dom/client";
 import App from "./App";
 import { loadPrefs } from "./ui/prefsStore";
+import { installNativeHooks } from "./lib/platform";
 import "./styles/tokens.css";
 import "./styles/controls.css";
 import "./styles/app.css";
+
+// 原生返回键 / 暂停通知的入口先挂上：原生随时可能 evaluateJavascript 过来。
+installNativeHooks();
 
 const root = ReactDOM.createRoot(document.getElementById("root") as HTMLElement);
 

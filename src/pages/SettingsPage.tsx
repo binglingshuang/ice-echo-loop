@@ -13,9 +13,11 @@ import {
   ShieldCheck,
   Trash2,
 } from "lucide-react";
-import { fsApi, type StorageInfo } from "../api";
+import { fsApi, mediaApi, type StorageInfo } from "../api";
 import { SPEED_PRESETS, clampSpeed, formatSpeed } from "../lib/loop";
 import { isAndroid } from "../lib/platform";
+import { COMPACT_QUERY, useMediaQuery } from "../lib/useMediaQuery";
+import { useImportStore } from "../ui/importStore";
 import { Button } from "../ui/Button";
 import { ConfirmDialog } from "../ui/ConfirmDialog";
 import { Segmented } from "../ui/Segmented";
@@ -158,12 +160,20 @@ export function SettingsPage() {
   const [active, setActive] = useState<SectionId>("playback");
   const panelsRef = useRef<HTMLDivElement>(null);
   const sectionRefs = useRef<Partial<Record<SectionId, HTMLElement | null>>>({});
+  // 手机（<960）：横向标签 + 单列，一次只显示一组，不再靠滚动定位（M-11）
+  const compact = useMediaQuery(COMPACT_QUERY);
 
   const [storage, setStorage] = useState<StorageInfo | null>(null);
-  const [busy, setBusy] = useState<"cache" | "reset" | "datadir" | null>(null);
-  const [confirm, setConfirm] = useState<"cache" | "reset" | null>(null);
+  const [mediaCount, setMediaCount] = useState<number | null>(null);
+  const [busy, setBusy] = useState<"cache" | "reset" | "datadir" | "media" | null>(
+    null,
+  );
+  const [confirm, setConfirm] = useState<
+    "cache" | "reset" | "clearMedia" | "clearMediaFinal" | null
+  >(null);
   /** 已选好、等待二次确认的新数据目录。 */
   const [pendingDataDir, setPendingDataDir] = useState<string | null>(null);
+  const bumpImport = useImportStore((state) => state.bump);
 
   function registerSection(id: SectionId, node: HTMLElement | null) {
     sectionRefs.current[id] = node;
@@ -171,7 +181,14 @@ export function SettingsPage() {
 
   async function refreshStorage() {
     try {
-      setStorage(await fsApi.storageInfo());
+      const [info, counts] = await Promise.all([
+        fsApi.storageInfo(),
+        mediaApi.counts().catch(() => null),
+      ]);
+      setStorage(info);
+      if (counts) {
+        setMediaCount(counts.total);
+      }
     } catch {
       // 错误提示已由 api 层统一弹出。
     }
@@ -182,6 +199,10 @@ export function SettingsPage() {
   }, []);
 
   function handleScroll() {
+    // 手机端一次只显示一组，滚动不再切换标签。
+    if (compact) {
+      return;
+    }
     const container = panelsRef.current;
     if (!container) {
       return;
@@ -201,6 +222,11 @@ export function SettingsPage() {
   }
 
   function goToSection(id: SectionId) {
+    // 手机端只显示一组：点标签直接换内容，不再滚动定位。
+    if (compact) {
+      setActive(id);
+      return;
+    }
     const node = sectionRefs.current[id];
     const container = panelsRef.current;
     if (!node || !container) {
@@ -217,6 +243,26 @@ export function SettingsPage() {
       await refreshStorage();
       toast.success(
         freed > 0 ? `缓存已清空，释放 ${formatBytes(freed)}` : "缓存已是空状态",
+      );
+    } catch {
+      // 错误提示已由 api 层统一弹出。
+    } finally {
+      setBusy(null);
+      setConfirm(null);
+    }
+  }
+
+  /** 清理全部已导入素材（M-11）：二次确认之后才走到这里。 */
+  async function doClearMedia() {
+    setBusy("media");
+    try {
+      const freed = await fsApi.clearMedia();
+      await refreshStorage();
+      bumpImport();
+      toast.success(
+        freed > 0
+          ? `已清理全部素材，释放 ${formatBytes(freed)}；原文件未受影响`
+          : "素材库已清空；原文件未受影响",
       );
     } catch {
       // 错误提示已由 api 层统一弹出。
@@ -298,9 +344,12 @@ export function SettingsPage() {
   const cacheText = storage ? formatBytes(storage.cacheBytes) : "读取中…";
   const mediaText = storage ? formatBytes(storage.mediaBytes) : "读取中…";
   const totalText = storage ? formatBytes(storage.totalBytes) : "读取中…";
+  const hasMedia = (mediaCount ?? 0) > 0;
+  /** 手机端一次只渲染当前分组；桌面端六组连排、靠滚动定位。 */
+  const showPanel = (id: SectionId) => !compact || active === id;
 
   return (
-    <div className="page settings-page">
+    <div className={`page settings-page${compact ? " is-compact" : ""}`}>
       <div className="content-head">
         <div>
           <h1>偏好设置</h1>
@@ -311,7 +360,10 @@ export function SettingsPage() {
       </div>
 
       <div className="settings-body">
-        <nav className="anchor-nav" aria-label="设置分组">
+        <nav
+          className={`anchor-nav${compact ? " is-tabs" : ""}`}
+          aria-label="设置分组"
+        >
           {SECTIONS.map((section) => {
             const Icon = section.icon;
             return (
@@ -322,7 +374,7 @@ export function SettingsPage() {
                 aria-current={active === section.id ? "true" : undefined}
                 onClick={() => goToSection(section.id)}
               >
-                <Icon size={14} />
+                <Icon size={compact ? 16 : 14} />
                 <span>{section.label}</span>
               </button>
             );
@@ -331,6 +383,7 @@ export function SettingsPage() {
 
         <div className="panels" ref={panelsRef} onScroll={handleScroll}>
           {/* ===== 播放 ===== */}
+          {showPanel("playback") && (
           <Panel
             id="playback"
             title="播放"
@@ -381,8 +434,10 @@ export function SettingsPage() {
               />
             </Row>
           </Panel>
+          )}
 
           {/* ===== 字幕 ===== */}
+          {showPanel("subtitle") && (
           <Panel
             id="subtitle"
             title="字幕"
@@ -460,8 +515,10 @@ export function SettingsPage() {
               />
             </Row>
           </Panel>
+          )}
 
           {/* ===== 外观 ===== */}
+          {showPanel("appearance") && (
           <Panel
             id="appearance"
             title="外观"
@@ -493,8 +550,10 @@ export function SettingsPage() {
               />
             </Row>
           </Panel>
+          )}
 
           {/* ===== 存储与隐私 ===== */}
+          {showPanel("storage") && (
           <Panel
             id="storage"
             title="存储与隐私"
@@ -502,6 +561,13 @@ export function SettingsPage() {
             icon={HardDrive}
             registerRef={registerSection}
           >
+            <Row
+              name="应用占用"
+              desc="素材副本 + 缓存 + 数据库文件的合计；卸载应用会连同这个目录一起删除。"
+            >
+              <span className="set-value">{totalText}</span>
+            </Row>
+
             <Row
               name="素材副本占用"
               desc="导入的素材与字幕副本，删除素材只影响应用副本，不影响你下载的原文件。"
@@ -523,8 +589,22 @@ export function SettingsPage() {
               </Button>
             </Row>
 
-            <Row name="合计占用" desc="素材副本 + 缓存 + 数据库文件。">
-              <span className="set-value">{totalText}</span>
+            <Row
+              name="清理已导入素材"
+              desc={
+                isAndroid()
+                  ? `删除应用内全部素材与字幕副本（当前 ${mediaCount ?? 0} 个），素材库与播放记录一并清空；不会影响手机相册、下载目录里的原文件，需要时可重新导入。`
+                  : `删除应用内全部素材与字幕副本（当前 ${mediaCount ?? 0} 个），素材库与播放记录一并清空；不会影响你下载的原文件，需要时可重新导入。`
+              }
+            >
+              <Button
+                variant="danger"
+                icon={<Trash2 size={14} />}
+                disabled={busy === "media" || !hasMedia}
+                onClick={() => setConfirm("clearMedia")}
+              >
+                清理素材
+              </Button>
             </Row>
 
             <Row
@@ -589,8 +669,10 @@ export function SettingsPage() {
               </span>
             </div>
           </Panel>
+          )}
 
           {/* ===== 快捷键 ===== */}
+          {showPanel("shortcuts") && (
           <Panel
             id="shortcuts"
             title="快捷键"
@@ -611,8 +693,10 @@ export function SettingsPage() {
               ))}
             </div>
           </Panel>
+          )}
 
           {/* ===== 关于 ===== */}
+          {showPanel("about") && (
           <Panel
             id="about"
             title="关于"
@@ -651,6 +735,7 @@ export function SettingsPage() {
               </Button>
             </div>
           </Panel>
+          )}
         </div>
       </div>
 
@@ -675,6 +760,38 @@ export function SettingsPage() {
           tone="danger"
           onCancel={() => setConfirm(null)}
           onConfirm={() => void doResetPrefs()}
+        />
+      )}
+
+      {confirm === "clearMedia" && (
+        <ConfirmDialog
+          open
+          title="清理已导入素材？"
+          description={`会删除应用内 ${mediaCount ?? 0} 个素材与字幕副本（约 ${mediaText}），素材库、字幕绑定与播放记录一并清空。${
+            isAndroid()
+              ? "手机相册、下载目录里的原文件不会被删除"
+              : "你下载的原文件不会被删除"
+          }，需要时可以重新导入。`}
+          confirmText="继续"
+          tone="danger"
+          onCancel={() => setConfirm(null)}
+          onConfirm={() => setConfirm("clearMediaFinal")}
+        />
+      )}
+
+      {confirm === "clearMediaFinal" && (
+        <ConfirmDialog
+          open
+          title="最后确认：清空素材库？"
+          description="此操作不可撤销。清理后素材库为空，偏好设置与主题不受影响；原文件仍在原来的位置，重新导入即可恢复。"
+          confirmText={busy === "media" ? "正在清理…" : "确认清理"}
+          tone="danger"
+          onCancel={() => {
+            if (busy !== "media") {
+              setConfirm(null);
+            }
+          }}
+          onConfirm={() => void doClearMedia()}
         />
       )}
 

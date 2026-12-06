@@ -1624,6 +1624,8 @@ h1 {
   overflow-y: auto;
   padding: 6px 0;
   overscroll-behavior: contain;
+  /* 双击不缩放，单指滚动与双指缩放仍然可用（M-09） */
+  touch-action: manipulation;
 }
 
 .cue-body {
@@ -1645,6 +1647,7 @@ h1 {
   color: var(--text-2, var(--muted));
   text-align: left;
   cursor: pointer;
+  touch-action: manipulation;
   transition: background 120ms ease;
 }
 
@@ -2600,6 +2603,11 @@ kbd {
 
 /* 959px 以下：侧栏变横向导航，播放页改成「上画面、下字幕」 */
 @media (max-width: 959px) {
+  /* 手机端统一禁用双击缩放（单指滚动、双指缩放不受影响），避免连点句子时页面放大 */
+  .app {
+    touch-action: manipulation;
+  }
+
   .main {
     flex-direction: column;
   }
@@ -2960,6 +2968,154 @@ kbd {
     margin-left: auto;
     color: var(--muted);
     font-size: 10px;
+  }
+
+  /* ---- 偏好设置：横向标签 + 单列、控件放大（M-11） ---- */
+  .settings-page {
+    padding: 10px 10px 16px;
+  }
+
+  .settings-page .content-head {
+    padding: 2px 2px 8px;
+  }
+
+  .settings-page .content-head h1 {
+    font-size: 18px;
+  }
+
+  .settings-body {
+    flex-direction: column;
+    gap: 10px;
+    padding-top: 0;
+  }
+
+  /* 六个分组排成一行，可横向滑动；点哪个就换哪一组内容 */
+  .anchor-nav.is-tabs {
+    flex: 0 0 auto;
+    flex-direction: row;
+    gap: 6px;
+    width: 100%;
+    padding: 0 0 2px;
+    overflow-x: auto;
+    overflow-y: hidden;
+    scrollbar-width: none;
+    scroll-snap-type: x proximity;
+  }
+
+  .anchor-nav.is-tabs::-webkit-scrollbar {
+    display: none;
+  }
+
+  .anchor-nav.is-tabs button {
+    flex: 0 0 auto;
+    height: 40px;
+    padding: 0 13px;
+    border: 1px solid var(--line-soft);
+    border-radius: var(--radius-pill);
+    font-size: 13px;
+    white-space: nowrap;
+    scroll-snap-align: start;
+  }
+
+  .anchor-nav.is-tabs button.on {
+    border-color: var(--accent);
+  }
+
+  .panels {
+    flex: 1;
+    max-width: none;
+    padding-bottom: 12px;
+  }
+
+  .set-panel-head {
+    padding: 14px 14px 0;
+  }
+
+  /* 单列：名称在上、控件在下占满整行，避免在 375 宽下互相挤压 */
+  .set-row {
+    flex-direction: column;
+    gap: 10px;
+    align-items: stretch;
+    padding: 14px;
+  }
+
+  .set-row-name {
+    font-size: 13.5px;
+  }
+
+  .set-row-desc {
+    font-size: 12px;
+  }
+
+  .set-row-control,
+  .set-row-control.grow {
+    justify-content: flex-start;
+    min-width: 0;
+  }
+
+  /* 触控尺寸放大到 44px 档 */
+  .settings-page .ui-btn {
+    height: 44px;
+    padding: 0 16px;
+    border-radius: 10px;
+    font-size: 13px;
+  }
+
+  .settings-page .ui-btn--sm {
+    height: 38px;
+  }
+
+  .settings-page .ui-select {
+    flex: 1;
+  }
+
+  .settings-page .ui-select select {
+    width: 100%;
+    height: 44px;
+    font-size: 13px;
+  }
+
+  .settings-page .ui-seg {
+    width: 100%;
+  }
+
+  .settings-page .ui-seg-item {
+    flex: 1;
+    height: 36px;
+    font-size: 13px;
+  }
+
+  .settings-page .ui-switch {
+    width: 46px;
+    height: 26px;
+  }
+
+  .settings-page .ui-switch-knob {
+    width: 20px;
+    height: 20px;
+  }
+
+  .settings-page .ui-switch.on .ui-switch-knob {
+    transform: translateX(20px);
+  }
+
+  .settings-page .ui-slider {
+    width: 100%;
+    min-width: 0;
+  }
+
+  .settings-page .ui-slider input[type="range"] {
+    height: 6px;
+  }
+
+  .settings-page .ui-slider input[type="range"]::-webkit-slider-thumb {
+    width: 20px;
+    height: 20px;
+    margin-top: -7px;
+  }
+
+  .settings-page .path-chip {
+    width: 100%;
   }
 }
 

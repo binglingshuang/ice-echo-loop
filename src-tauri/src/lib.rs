@@ -145,6 +145,7 @@ pub fn run() {
             commands::fs_app_paths,
             commands::storage_info,
             commands::cache_clear,
+            commands::media_clear_all,
             commands::fs_open_data_dir,
             commands::storage_set_dir,
             commands::storage_reset_dir,
