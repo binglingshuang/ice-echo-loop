@@ -2682,11 +2682,12 @@ kbd {
     gap: 0;
   }
 
-  /* 16:9 画面，竖屏高度最多占 40vh，剩下的全给字幕列表 */
+  /* 画面按素材真实画幅定高（--video-ratio 由播放页实测），竖屏最多占 40vh，
+     剩下的全给字幕列表；不再写死 16:9，避免宽画幅上下、竖画幅左右留黑边 */
   .stage-shell {
     flex: 0 0 auto;
     min-height: 0;
-    aspect-ratio: 16 / 9;
+    aspect-ratio: var(--video-ratio, 16 / 9);
     max-height: 40vh;
     border: 0;
     border-bottom: 1px solid var(--line-soft);
@@ -3178,12 +3179,12 @@ kbd {
   display: none;
 }
 
-/* ============ 手机竖屏字幕抽屉（M-07） ============ */
+/* ============ 手机竖屏字幕区（M-07） ============ */
 
 /*
- * 字幕栏从「下半个屏幕」变成盖在画面上的一层抽屉：
- * 默认 90% 高、下移自身一半 → 45% 可见；拖把手可到 90%（几乎全屏）。
- * 抽屉底边贴着控制条上沿，控制条始终可见可点；横屏双栏不参与这套（见 M-06）。
+ * 竖屏不做「盖住画面」的抽屉了：画面按真实画幅贴在顶部，控制条钉在底部，
+ * 字幕列表直接接在画面下沿、铺满中间这段，屏幕上不再出现上下空白带；
+ * 把手只负责展开 / 收起编码、偏移这些设置行。横屏双栏不参与这套（见 M-06）。
  */
 @media (max-width: 959px) and (orientation: portrait) {
   .player-main {
@@ -3191,12 +3192,9 @@ kbd {
     overflow: hidden;
   }
 
-  /* 画面区占「控制条以上」的 55%——正好是抽屉收起后剩下的可视区，画面在其中居中。
-     注意这里不能给 position，否则控制条会以左列为参照系，跑到屏幕中间去 */
+  /* 竖屏：画面按真实画幅贴在顶部，剩下的高度全部交给字幕列表，中间不再留空带 */
   .player-left {
     flex: 0 0 auto;
-    height: calc((100% - var(--console-h, 0px)) * 0.55);
-    justify-content: center;
     min-height: 0;
   }
 
@@ -3206,9 +3204,12 @@ kbd {
     bottom: calc(100% + 8px);
   }
 
-  /* 画面不越出上面那条 55% 的带子（40vh 在矮屏上会比带子还高） */
+  /* 画面最多占 52vh；竖画幅时按比例收窄，避免左右补黑边 */
   .stage-shell {
-    max-height: 100%;
+    width: 100%;
+    max-width: min(100%, calc(52vh * var(--video-ratio, 1.78)));
+    max-height: 52vh;
+    align-self: center;
   }
 
   /* 控制条钉在底部 */
@@ -3224,29 +3225,17 @@ kbd {
     background: var(--panel);
   }
 
-  /* 抽屉：底边落在控制条上沿，90% 高、收起时下移自身一半 = 45% 可见 */
+  /* 字幕列表直接接在画面下沿，铺到控制条上沿：不再靠平移「收起一半」留空 */
   .subtitle-panel {
-    position: absolute;
-    right: 0;
-    bottom: var(--console-h, 0px);
-    left: 0;
-    z-index: 10;
-    height: calc((100% - var(--console-h, 0px)) * 0.9);
-    border: 1px solid var(--line);
-    border-bottom: 0;
-    border-radius: 18px 18px 0 0;
+    position: relative;
+    flex: 1 1 auto;
+    min-height: 0;
+    margin-bottom: var(--console-h, 0px);
+    border: 0;
+    border-top: 1px solid var(--line-soft);
+    border-radius: 0;
     background: var(--panel);
-    box-shadow: 0 -14px 34px rgba(0, 0, 0, 0.38);
-    transform: translateY(50%);
-    transition: transform 230ms cubic-bezier(0.2, 0.8, 0.2, 1);
-    will-change: transform;
-  }
-
-  .subtitle-panel.is-expanded {
-    transform: translateY(0);
-  }
-
-  .subtitle-panel.is-dragging {
+    transform: none;
     transition: none;
   }
 
@@ -3266,14 +3255,10 @@ kbd {
     gap: 2px;
     align-items: center;
     padding: 9px 0 3px;
-    cursor: grab;
-    touch-action: none;
+    border-bottom: 1px solid var(--line-soft);
+    cursor: pointer;
     user-select: none;
     -webkit-user-select: none;
-  }
-
-  .drawer-grip:active {
-    cursor: grabbing;
   }
 
   .drawer-grip:focus-visible {
@@ -3302,15 +3287,7 @@ kbd {
   }
 }
 
-/* ============ 控制条自动隐藏 / 沉浸全屏（M-08） ============ */
-
-/*
- * 收起控制条：整条 display:none，控制条高度变 0（--console-h 由 ResizeObserver 实测），
- * 画面带与字幕抽屉自然长到屏幕底，不留一条空白。
- */
-.player-page.is-controls-hidden .console {
-  display: none;
-}
+/* ============ 沉浸全屏（M-08） ============ */
 
 /* 沉浸全屏：手机上隐藏标题栏与胶囊导航，播放页铺满整屏（系统栏由原生隐藏） */
 html.is-immersive .titlebar,
