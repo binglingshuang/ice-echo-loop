@@ -11,6 +11,7 @@ import {
   ExternalLink,
   FileWarning,
   Maximize2,
+  MoreHorizontal,
   Pause,
   Play,
   RotateCcw,
@@ -45,6 +46,7 @@ import { useImportStore } from "../ui/importStore";
 import { isAndroid } from "../lib/platform";
 import { cleanupSafStaging, pickSinglePath } from "../api/saf";
 import { resolveMediaSrc } from "../lib/mediaSrc";
+import { COMPACT_QUERY, useMediaQuery } from "../lib/useMediaQuery";
 import { findCueIndexAt } from "../lib/subtitle";
 import {
   LOOP_HINT,
@@ -174,6 +176,9 @@ export function PlayerPage({ id }: PlayerPageProps) {
     parseLoopMode(getPref("playback.loop_mode")),
   );
   const [loopMenuOpen, setLoopMenuOpen] = useState(false);
+  // 窄屏（<960）：控制条只留主控，次要项收进「更多」弹层（M-05）
+  const compact = useMediaQuery(COMPACT_QUERY);
+  const [moreOpen, setMoreOpen] = useState(false);
   const [abA, setAbA] = useState<number | null>(null);
   const [abB, setAbB] = useState<number | null>(null);
   const [sentenceGapMs] = useState(() =>
@@ -233,6 +238,17 @@ export function PlayerPage({ id }: PlayerPageProps) {
   }, [row?.id, row?.title, row?.type, setTitleMedia]);
 
   useEffect(() => () => setTitleMedia(null), [setTitleMedia]);
+
+  // 回到宽屏 / 换素材时收起「更多」弹层，避免它挂在已失效的锚点上。
+  useEffect(() => {
+    if (!compact) {
+      setMoreOpen(false);
+    }
+  }, [compact]);
+
+  useEffect(() => {
+    setMoreOpen(false);
+  }, [id]);
 
   const waveBars = useMemo(
     () => buildWaveform(row?.title ?? row?.fileName ?? "", 56),
@@ -1467,6 +1483,95 @@ export function PlayerPage({ id }: PlayerPageProps) {
       : 0;
   const cuesReady = cues.length > 0;
 
+  // 控制条里可复用的片段：桌面直接铺在行里，窄屏收进「更多」弹层（M-05）。
+  const abGroupJsx = (
+    <div className="ab-group">
+      <button
+        type="button"
+        className={`ab-btn${abA != null ? " is-set" : ""}`}
+        title="设 A 点（A，自动吸附句子边界）"
+        onClick={setPointA}
+      >
+        设 A
+      </button>
+      <button
+        type="button"
+        className={`ab-btn${abB != null ? " is-set" : ""}`}
+        title="设 B 点（B，自动吸附句子边界）"
+        onClick={setPointB}
+      >
+        设 B
+      </button>
+      <button
+        type="button"
+        className="ab-btn ab-btn--clear"
+        title="清除 A-B 区间（X）"
+        disabled={abA == null && abB == null}
+        onClick={clearAB}
+      >
+        清除
+      </button>
+    </div>
+  );
+
+  const volumeJsx = (
+    <div className="volume">
+      <button
+        type="button"
+        className="console-icon"
+        title={muted || volume === 0 ? "取消静音" : "静音"}
+        onClick={toggleMute}
+      >
+        {muted || volume === 0 ? (
+          <VolumeX size={15} />
+        ) : volume < 0.5 ? (
+          <Volume1 size={15} />
+        ) : (
+          <Volume2 size={15} />
+        )}
+      </button>
+      <input
+        className="volume-range"
+        type="range"
+        min={0}
+        max={1}
+        step={0.01}
+        value={muted ? 0 : volume}
+        aria-label="音量"
+        onChange={(event) => changeVolume(Number(event.target.value))}
+      />
+    </div>
+  );
+
+  const captionToggleJsx = (
+    <button
+      type="button"
+      className={`console-icon${captionOn ? " is-on" : ""}`}
+      title={
+        captionOn
+          ? "画面字幕：开（点击关闭，右侧时间轴不受影响）"
+          : "画面字幕：关（点击在画面上显示）"
+      }
+      aria-pressed={captionOn}
+      disabled={!captionAvailable}
+      onClick={toggleCaption}
+    >
+      <Captions size={15} />
+    </button>
+  );
+
+  const captionSizeJsx = (
+    <button
+      type="button"
+      className="caption-size"
+      title="画面字幕字号：小 / 中 / 大（点击切换）"
+      disabled={!captionAvailable || !captionOn}
+      onClick={cycleCaptionSize}
+    >
+      {CAPTION_SIZE_LABEL[captionSize]}
+    </button>
+  );
+
   return (
     <div
       className={`player-page${resizing ? " is-resizing" : ""}${
@@ -1820,7 +1925,7 @@ export function PlayerPage({ id }: PlayerPageProps) {
               )}
             </div>
 
-            <div className="console-row">
+            <div className={`console-row${compact ? " is-compact" : ""}`}>
               <div className="console-transport">
                 <Tooltip
                   content={
@@ -1875,10 +1980,14 @@ export function PlayerPage({ id }: PlayerPageProps) {
               </div>
 
               <span className="console-time">
-                {formatTime(shownMs)} / {formatTime(durationMs)}
+                {buffering && compact ? "缓冲中…" : formatTime(shownMs)}
+                <span className="console-time-total">
+                  {" / "}
+                  {formatTime(durationMs)}
+                </span>
               </span>
 
-              {(abA != null || abB != null) && (
+              {!compact && (abA != null || abB != null) && (
                 <span className="ab-readout" aria-label="循环区间">
                   <span className="ab-readout-label">A-B</span>
                   <span className={`ab-chip${abA != null ? " is-set" : ""}`}>
@@ -1905,107 +2014,114 @@ export function PlayerPage({ id }: PlayerPageProps) {
                 }}
               />
 
-              <div className="ab-group">
-                <button
-                  type="button"
-                  className={`ab-btn${abA != null ? " is-set" : ""}`}
-                  title="设 A 点（A，自动吸附句子边界）"
-                  onClick={setPointA}
-                >
-                  设 A
-                </button>
-                <button
-                  type="button"
-                  className={`ab-btn${abB != null ? " is-set" : ""}`}
-                  title="设 B 点（B，自动吸附句子边界）"
-                  onClick={setPointB}
-                >
-                  设 B
-                </button>
-                <button
-                  type="button"
-                  className="ab-btn ab-btn--clear"
-                  title="清除 A-B 区间（X）"
-                  disabled={abA == null && abB == null}
-                  onClick={clearAB}
-                >
-                  清除
-                </button>
-              </div>
+              {!compact && (
+                <>
+                  {abGroupJsx}
 
-              <SpeedControl speed={speed} onChange={setPlaybackSpeed} />
+                  <SpeedControl speed={speed} onChange={setPlaybackSpeed} />
 
-              <div className="volume">
-                <button
-                  type="button"
-                  className="console-icon"
-                  title={muted || volume === 0 ? "取消静音" : "静音"}
-                  onClick={toggleMute}
-                >
-                  {muted || volume === 0 ? (
-                    <VolumeX size={15} />
-                  ) : volume < 0.5 ? (
-                    <Volume1 size={15} />
-                  ) : (
-                    <Volume2 size={15} />
-                  )}
-                </button>
-                <input
-                  className="volume-range"
-                  type="range"
-                  min={0}
-                  max={1}
-                  step={0.01}
-                  value={muted ? 0 : volume}
-                  aria-label="音量"
-                  onChange={(event) => changeVolume(Number(event.target.value))}
-                />
-              </div>
+                  {volumeJsx}
 
-              <div className="caption-ctl">
-                <button
-                  type="button"
-                  className={`console-icon${captionOn ? " is-on" : ""}`}
-                  title={
-                    captionOn
-                      ? "画面字幕：开（点击关闭，右侧时间轴不受影响）"
-                      : "画面字幕：关（点击在画面上显示）"
-                  }
-                  aria-pressed={captionOn}
-                  disabled={!captionAvailable}
-                  onClick={toggleCaption}
-                >
-                  <Captions size={15} />
-                </button>
-                <button
-                  type="button"
-                  className="caption-size"
-                  title="画面字幕字号：小 / 中 / 大（点击切换）"
-                  disabled={!captionAvailable || !captionOn}
-                  onClick={cycleCaptionSize}
-                >
-                  {CAPTION_SIZE_LABEL[captionSize]}
-                </button>
-              </div>
+                  <div className="caption-ctl">
+                    {captionToggleJsx}
+                    {captionSizeJsx}
+                  </div>
 
-              <button
-                type="button"
-                className="console-icon"
-                title={subtitle ? "替换字幕文件" : "加载字幕文件"}
-                disabled={subtitleBusy || !row}
-                onClick={() => void pickSubtitle()}
-              >
-                <Captions size={15} />
-              </button>
+                  <button
+                    type="button"
+                    className="console-icon"
+                    title={subtitle ? "替换字幕文件" : "加载字幕文件"}
+                    disabled={subtitleBusy || !row}
+                    onClick={() => void pickSubtitle()}
+                  >
+                    <Captions size={15} />
+                  </button>
 
-              <button
-                type="button"
-                className="console-icon"
-                title="全屏（后续任务接入）"
-                disabled
-              >
-                <Maximize2 size={14} />
-              </button>
+                  <button
+                    type="button"
+                    className="console-icon"
+                    title="全屏（后续任务接入）"
+                    disabled
+                  >
+                    <Maximize2 size={14} />
+                  </button>
+                </>
+              )}
+
+              {compact && (
+                <>
+                  <SpeedControl speed={speed} onChange={setPlaybackSpeed} />
+                  {captionToggleJsx}
+
+                  <div className="console-more">
+                    <button
+                      type="button"
+                      className={`console-icon${moreOpen ? " is-open" : ""}`}
+                      aria-label="更多控制"
+                      aria-haspopup="dialog"
+                      aria-expanded={moreOpen}
+                      onClick={() => setMoreOpen((value) => !value)}
+                    >
+                      <MoreHorizontal size={18} />
+                    </button>
+
+                    {moreOpen && (
+                      <>
+                        <div
+                          className="more-backdrop"
+                          onPointerDown={() => setMoreOpen(false)}
+                        />
+                        <div
+                          className="more-pop"
+                          role="dialog"
+                          aria-label="更多控制"
+                        >
+                          <div className="more-head">
+                            <span>更多控制</span>
+                            <span className="more-time">
+                              共 {formatTime(durationMs)}
+                            </span>
+                          </div>
+
+                          <div className="more-row">
+                            <span className="more-label">循环区间</span>
+                            {abGroupJsx}
+                          </div>
+
+                          <div className="more-row">
+                            <span className="more-label">音量</span>
+                            {volumeJsx}
+                          </div>
+
+                          <div className="more-row">
+                            <span className="more-label">画面字幕字号</span>
+                            {captionSizeJsx}
+                          </div>
+
+                          <button
+                            type="button"
+                            className="more-item"
+                            disabled={subtitleBusy || !row}
+                            onClick={() => {
+                              setMoreOpen(false);
+                              void pickSubtitle();
+                            }}
+                          >
+                            <Captions size={15} />
+                            {subtitle ? "替换字幕文件" : "加载字幕文件"}
+                          </button>
+
+                          <button type="button" className="more-item" disabled>
+                            <Maximize2 size={15} />
+                            全屏
+                            <span className="more-soon">M-08</span>
+                          </button>
+                        </div>
+                      </>
+                    )}
+                  </div>
+                </>
+              )}
             </div>
           </section>
         </div>

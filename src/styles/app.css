@@ -52,6 +52,14 @@ button {
   display: flex;
   flex-direction: column;
   height: 100vh;
+  /* 移动端：dvh 对 WebView 更准，老内核回退到 100vh */
+  height: 100dvh;
+  /* 安全区（M-05）：Android edge-to-edge 下状态栏与手势条不再压住内容；
+     桌面 env() 均为 0，不影响原布局 */
+  padding-top: env(safe-area-inset-top, 0px);
+  padding-right: env(safe-area-inset-right, 0px);
+  padding-bottom: env(safe-area-inset-bottom, 0px);
+  padding-left: env(safe-area-inset-left, 0px);
   background: radial-gradient(
       1100px 600px at 8% -10%,
       color-mix(in srgb, var(--accent) 10%, transparent),
@@ -2561,5 +2569,338 @@ kbd {
   .key-row {
     grid-template-columns: 1fr;
     gap: 6px;
+  }
+}
+
+/* ============ 窄屏 / 手机（M-05） ============ */
+
+/* 959px 以下：侧栏变横向导航，播放页改成「上画面、下字幕」 */
+@media (max-width: 959px) {
+  .main {
+    flex-direction: column;
+  }
+
+  /* 标题栏：手机上只留 logo、返回与当前素材，窗口按钮与面包屑让位 */
+  .titlebar {
+    gap: 8px;
+    padding-right: 10px;
+    padding-left: 12px;
+  }
+
+  .titlebar .brand-name,
+  .titlebar .brand-ver,
+  .titlebar .crumb,
+  .titlebar .win-controls {
+    display: none;
+  }
+
+  .titlebar .file-chip {
+    min-width: 0;
+    max-width: none;
+    flex: 1 1 auto;
+  }
+
+  .tb-back {
+    height: 32px;
+    padding: 0 9px;
+  }
+
+  /* 侧栏不再占 240px，改成标题栏下一行可横滑的胶囊导航 */
+  .sidebar {
+    flex: 0 0 auto;
+    flex-direction: row;
+    gap: 6px;
+    align-items: center;
+    width: 100%;
+    padding: 6px 10px;
+    border-right: 0;
+    border-bottom: 1px solid var(--line-soft);
+    overflow-x: auto;
+    overflow-y: hidden;
+    scrollbar-width: none;
+  }
+
+  .sidebar::-webkit-scrollbar {
+    display: none;
+  }
+
+  .sidebar .nav-label,
+  .sidebar .side-foot {
+    display: none;
+  }
+
+  .sidebar .nav-item {
+    flex: 0 0 auto;
+    width: auto;
+    height: 32px;
+    padding: 0 10px;
+    border: 1px solid var(--line-soft);
+    border-radius: var(--radius-pill);
+    white-space: nowrap;
+  }
+
+  .sidebar .nav-item.on {
+    border-color: var(--accent);
+  }
+
+  /* 素材库：手机只留「素材 + 字幕 + 操作」三列，避免横向溢出 */
+  .table-head,
+  .table-row {
+    grid-template-columns: minmax(0, 1fr) 80px 76px;
+    gap: 8px;
+  }
+
+  .table-head > :nth-child(2),
+  .table-head > :nth-child(4),
+  .table-row > :nth-child(2),
+  .table-row > :nth-child(4) {
+    display: none;
+  }
+
+  .page {
+    padding: 12px 12px 20px;
+  }
+
+  .thumb {
+    width: 46px;
+    height: 30px;
+  }
+
+  /* ---- 播放页：上画面、下字幕 ---- */
+  .player-page {
+    padding: 0;
+  }
+
+  .player-main {
+    display: flex;
+    flex-direction: column;
+    gap: 0;
+  }
+
+  .player-left {
+    flex: 0 0 auto;
+    gap: 0;
+  }
+
+  /* 16:9 画面，竖屏高度最多占 40vh，剩下的全给字幕列表 */
+  .stage-shell {
+    flex: 0 0 auto;
+    min-height: 0;
+    aspect-ratio: 16 / 9;
+    max-height: 40vh;
+    border: 0;
+    border-bottom: 1px solid var(--line-soft);
+    border-radius: 0;
+  }
+
+  .stage-caption {
+    right: 4%;
+    bottom: 10px;
+    left: 4%;
+    max-height: 40%;
+  }
+
+  .console {
+    gap: 2px;
+    padding: 2px 6px 4px;
+    border: 0;
+    border-bottom: 1px solid var(--line-soft);
+    border-radius: 0;
+  }
+
+  .console-track {
+    padding: 9px 0;
+  }
+
+  .rail {
+    height: 5px;
+  }
+
+  .splitter {
+    display: none;
+  }
+
+  .subtitle-panel {
+    flex: 1 1 auto;
+    border: 0;
+    border-radius: 0;
+  }
+
+  .panel-head {
+    padding: 8px 12px 6px;
+  }
+
+  .panel-tools {
+    padding: 6px 10px;
+  }
+
+  .panel-offset {
+    padding: 4px 10px 6px;
+  }
+
+  /* ---- 紧凑控制条：主控留外面，次要项进「更多」 ---- */
+  .console-row.is-compact {
+    flex-wrap: nowrap;
+    gap: 2px;
+  }
+
+  .console-row.is-compact .console-transport {
+    gap: 0;
+  }
+
+  .console-row.is-compact .console-icon {
+    width: 40px;
+    height: 40px;
+  }
+
+  .console-row.is-compact .console-play {
+    width: 42px;
+    height: 42px;
+  }
+
+  .console-row.is-compact .console-time {
+    flex: 0 1 auto;
+    min-width: 34px;
+    overflow: hidden;
+    color: var(--muted);
+    font-size: 11px;
+    text-overflow: ellipsis;
+  }
+
+  /* 窄屏只显示当前时间，总时长在「更多」里 */
+  .console-row.is-compact .console-time-total,
+  .console-row.is-compact .console-note {
+    display: none;
+  }
+
+  /* 循环按钮：只留图标位大小的方块，隐藏快捷键提示 */
+  .console-row.is-compact .loop-btn {
+    height: 40px;
+    padding: 0 6px;
+    font-size: var(--font-xs);
+  }
+
+  .console-row.is-compact .loop-btn kbd {
+    display: none;
+  }
+
+  .console-row.is-compact .ctl-trigger {
+    width: 40px;
+    min-width: 0;
+    height: 40px;
+    padding: 0;
+    font-size: 12px;
+  }
+
+  .console-more {
+    position: relative;
+    display: flex;
+    flex: 0 0 auto;
+  }
+
+  .console-more .console-icon.is-open {
+    background: var(--control-bg-hover);
+    color: var(--text);
+  }
+
+  .more-backdrop {
+    position: fixed;
+    inset: 0;
+    z-index: 39;
+  }
+
+  .more-pop {
+    position: absolute;
+    right: 0;
+    top: calc(100% + 8px);
+    z-index: 40;
+    display: flex;
+    flex-direction: column;
+    gap: 2px;
+    width: min(300px, calc(100vw - 20px));
+    padding: 10px;
+    border: 1px solid var(--line);
+    border-radius: var(--radius-lg);
+    background: var(--elev);
+    box-shadow: var(--shadow-2);
+  }
+
+  .more-head {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    padding: 2px 4px 6px;
+    color: var(--text);
+    font-size: var(--font-sm);
+  }
+
+  .more-time {
+    color: var(--muted);
+    font-size: var(--font-xs);
+    font-variant-numeric: tabular-nums;
+  }
+
+  .more-row {
+    display: flex;
+    gap: 8px;
+    align-items: center;
+    justify-content: space-between;
+    min-height: 44px;
+    padding: 2px 4px;
+  }
+
+  .more-label {
+    flex: 0 0 auto;
+    color: var(--muted);
+    font-size: var(--font-xs);
+  }
+
+  .more-row .volume {
+    flex: 1;
+    justify-content: flex-end;
+  }
+
+  .more-row .volume-range {
+    width: 100%;
+    max-width: 150px;
+    height: 24px;
+  }
+
+  .more-row .ab-btn {
+    height: 30px;
+    padding: 0 9px;
+  }
+
+  .more-row .caption-size {
+    height: 30px;
+    min-width: 34px;
+  }
+
+  .more-item {
+    display: flex;
+    gap: 8px;
+    align-items: center;
+    min-height: 44px;
+    padding: 0 6px;
+    border-radius: var(--radius-sm);
+    color: var(--text-2);
+    font-size: var(--font-sm);
+    text-align: left;
+  }
+
+  .more-item:hover:not(:disabled) {
+    background: var(--hover-bg);
+    color: var(--text);
+  }
+
+  .more-item:disabled {
+    opacity: 0.45;
+    cursor: not-allowed;
+  }
+
+  .more-soon {
+    margin-left: auto;
+    color: var(--muted);
+    font-size: 10px;
   }
 }
