@@ -25,6 +25,7 @@ import {
 } from "lucide-react";
 import { open } from "@tauri-apps/plugin-dialog";
 import {
+  collectionApi,
   mediaApi,
   subtitleApi,
   type CueRow,
@@ -41,6 +42,7 @@ import {
   type CaptionSize,
 } from "../components/StageCaption";
 import { SubtitlePanel } from "../components/SubtitlePanel";
+import { CollectBubble } from "../components/CollectBubble";
 import { SpeedControl } from "../components/SpeedControl";
 import { LoopControl } from "../components/LoopControl";
 import { useImportStore } from "../ui/importStore";
@@ -66,6 +68,8 @@ import { getPref, setPref, usePref } from "../ui/prefsStore";
 
 interface PlayerPageProps {
   id: string;
+  /** 从收藏夹跳过来时的目标句序号。 */
+  cue?: number;
 }
 
 type CopyState = "checking" | "ready" | "missing";
@@ -133,7 +137,7 @@ function buildWaveform(seed: string, count: number): number[] {
   return bars;
 }
 
-export function PlayerPage({ id }: PlayerPageProps) {
+export function PlayerPage({ id, cue }: PlayerPageProps) {
   const isDemo = id === "demo";
   const [copyState, setCopyState] = useState<CopyState>(
     isDemo ? "ready" : "checking",
@@ -173,6 +177,20 @@ export function PlayerPage({ id }: PlayerPageProps) {
   );
   // 重试时重建媒体元素，避开上一次的 error 状态。
   const [reloadKey, setReloadKey] = useState(0);
+  // 收藏（L · C-06/C-07）：该字幕下已收藏的句序号，以及当前打开的气泡。
+  const [collectedCues, setCollectedCues] = useState<Set<number>>(
+    () => new Set(),
+  );
+  const [collectBubble, setCollectBubble] = useState<{
+    cue: CueRow;
+    anchor: HTMLElement;
+    mode: "create" | "edit";
+    tags: string[];
+    collectionId: number | null;
+  } | null>(null);
+  const [collectBusy, setCollectBusy] = useState(false);
+  /** 待跳转的句序号：字幕后与 metadata 后各试一次，谁先就绪谁执行。 */
+  const pendingCueRef = useRef<number | null>(cue ?? null);
   const [panelWidth, setPanelWidth] = useState(() =>
     clampPanel(Number(getPref("player.subtitle_width"))),
   );
@@ -674,11 +692,47 @@ export function PlayerPage({ id }: PlayerPageProps) {
       activeCueRef.current = index;
       sentenceIndexRef.current = index;
       setActiveCue(index);
+      // 从收藏夹进来时，字幕后立刻尝试定位（媒体没就绪则等 metadata）。
+      maybeJumpToCue();
     })();
     return () => {
       disposed = true;
     };
   }, [row?.id, isDemo]);
+
+  // 已收藏句序号：进页面拉一次，切换素材 / 换字幕时重新拉。
+  useEffect(() => {
+    const subtitleId = subtitle?.id;
+    if (!subtitleId) {
+      setCollectedCues(new Set());
+      return;
+    }
+    let disposed = false;
+    collectionApi
+      .collectedCues(subtitleId)
+      .then((indices) => {
+        if (!disposed) {
+          setCollectedCues(new Set(indices));
+        }
+      })
+      .catch(() => {
+        // 错误提示已由 api 层统一处理。
+      });
+    return () => {
+      disposed = true;
+    };
+  }, [subtitle?.id]);
+
+  // 句序号变化（同一素材内跳到另一句）时重新排队；换成别的素材但没有
+  // 句序号时要把排队清掉，免得沿用到新素材上。
+  useEffect(() => {
+    pendingCueRef.current = cue ?? null;
+    if (cue != null) {
+      maybeJumpToCue();
+    }
+    // maybeJumpToCue 读取的都是 ref，不需要列入依赖。
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [cue, id]);
 
   // 偏移改动后立即按新偏移重算当前句，右侧高亮与画面字幕同步换句。
   useEffect(() => {
@@ -857,6 +911,140 @@ export function PlayerPage({ id }: PlayerPageProps) {
     setActiveCue(cue.index);
     if (shouldPlay) {
       void element.play().catch(handlePlayRejection);
+    }
+  }
+
+  /**
+   * 从收藏夹跳过来时定位到指定句：字幕就绪、媒体元数据就绪各试一次，
+   * 哪边后到哪边执行；都满足时清空排队，不会重复跳。
+   */
+  function maybeJumpToCue() {
+    const index = pendingCueRef.current;
+    const element = videoRef.current;
+    if (index == null || !element || element.readyState < 1) {
+      return;
+    }
+    const list = cuesRef.current;
+    if (list.length === 0) {
+      return;
+    }
+    const target = list.find((item) => item.index === index);
+    pendingCueRef.current = null;
+    // 带句序号进入时不再按「上次进度」恢复。
+    restoredRef.current = true;
+    if (!target) {
+      toast.info("该句子已不存在");
+      return;
+    }
+    seekToCue(target);
+  }
+
+  function markCollected(index: number, on: boolean) {
+    setCollectedCues((prev) => {
+      const next = new Set(prev);
+      if (on) {
+        next.add(index);
+      } else {
+        next.delete(index);
+      }
+      return next;
+    });
+  }
+
+  /** 点星：未收藏开收藏气泡；已收藏先把该条标签读出来再开编辑气泡。 */
+  async function handleCollectCue(targetCue: CueRow, anchor: HTMLElement) {
+    if (!subtitle || !row) {
+      return;
+    }
+    if (!collectedCues.has(targetCue.index)) {
+      setCollectBubble({
+        cue: targetCue,
+        anchor,
+        mode: "create",
+        tags: [],
+        collectionId: null,
+      });
+      return;
+    }
+
+    try {
+      const rows = await collectionApi.list({ sourceMediaId: row.id });
+      const found = rows.find(
+        (item) =>
+          item.cueIndex === targetCue.index && item.subtitleId === subtitle.id,
+      );
+      if (!found) {
+        // 这条已经在收藏夹里被删掉了：星标刷回空心，按收藏重新走。
+        markCollected(targetCue.index, false);
+        setCollectBubble({
+          cue: targetCue,
+          anchor,
+          mode: "create",
+          tags: [],
+          collectionId: null,
+        });
+        return;
+      }
+      setCollectBubble({
+        cue: targetCue,
+        anchor,
+        mode: "edit",
+        tags: found.tags.map((tag) => tag.name),
+        collectionId: found.id,
+      });
+    } catch {
+      // 错误提示已由 api 层统一处理。
+    }
+  }
+
+  async function submitCollect(tags: string[]) {
+    if (!collectBubble || !subtitle) {
+      return;
+    }
+    setCollectBusy(true);
+    try {
+      if (collectBubble.mode === "create") {
+        await collectionApi.toggle(subtitle.id, collectBubble.cue.index, tags);
+        markCollected(collectBubble.cue.index, true);
+        toast.success("已收藏");
+      } else if (collectBubble.collectionId != null) {
+        await collectionApi.updateTags(collectBubble.collectionId, tags);
+        toast.success("已更新标签");
+      }
+      setCollectBubble(null);
+      bumpImport();
+    } catch {
+      // 错误提示已由 api 层统一处理；编辑期间该条被删时把星标刷新回来。
+      if (collectBubble.mode === "edit") {
+        collectionApi
+          .collectedCues(subtitle.id)
+          .then((indices) => setCollectedCues(new Set(indices)))
+          .catch(() => {});
+      }
+    } finally {
+      setCollectBusy(false);
+    }
+  }
+
+  async function removeCollected() {
+    if (!collectBubble || !subtitle) {
+      return;
+    }
+    setCollectBusy(true);
+    try {
+      if (collectBubble.collectionId != null) {
+        await collectionApi.remove([collectBubble.collectionId]);
+      } else {
+        await collectionApi.toggle(subtitle.id, collectBubble.cue.index, []);
+      }
+      markCollected(collectBubble.cue.index, false);
+      toast.success("已取消收藏");
+      setCollectBubble(null);
+      bumpImport();
+    } catch {
+      // 错误提示已由 api 层统一处理。
+    } finally {
+      setCollectBusy(false);
     }
   }
 
@@ -1881,6 +2069,12 @@ export function PlayerPage({ id }: PlayerPageProps) {
                   }
                   // 恢复上次位置：有句序号时从该句开头起（字幕接入后），否则按毫秒。
                   const media = rowRef.current;
+                  // 从收藏夹带句序号进来：优先按句定位，忽略记忆位置。
+                  if (pendingCueRef.current != null) {
+                    restoredRef.current = true;
+                    maybeJumpToCue();
+                    return;
+                  }
                   if (
                     restoredRef.current ||
                     !media ||
@@ -2384,6 +2578,10 @@ export function PlayerPage({ id }: PlayerPageProps) {
               setDrawerOpen(false);
             }
           }}
+          collectedCues={collectedCues}
+          onCollectCue={(targetCue, anchor) => {
+            void handleCollectCue(targetCue, anchor);
+          }}
           rootRef={drawerMode ? sheetRef : undefined}
           drawer={
             drawerMode
@@ -2394,6 +2592,19 @@ export function PlayerPage({ id }: PlayerPageProps) {
               : undefined
           }
         />
+
+        {collectBubble && (
+          <CollectBubble
+            anchor={collectBubble.anchor}
+            mode={collectBubble.mode}
+            cueText={collectBubble.cue.text}
+            initialTags={collectBubble.tags}
+            busy={collectBusy}
+            onClose={() => setCollectBubble(null)}
+            onSubmit={(tags) => void submitCollect(tags)}
+            onRemove={() => void removeCollected()}
+          />
+        )}
       </div>
     </div>
   );

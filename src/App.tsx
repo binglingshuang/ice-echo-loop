@@ -6,6 +6,7 @@ import { ToastHost } from "./components/ToastHost";
 import { DropOverlay } from "./components/DropOverlay";
 import { ImportProgressDialog } from "./components/ImportProgressDialog";
 import { DevComponentsPage } from "./pages/DevComponentsPage";
+import { CollectionPage } from "./pages/CollectionPage";
 import { LibraryPage } from "./pages/LibraryPage";
 import { PlayerPage } from "./pages/PlayerPage";
 import { SettingsPage } from "./pages/SettingsPage";
@@ -22,6 +23,8 @@ function breadcrumbOf(route: Route): string[] {
       return ["开发", "组件预览"];
     case "player":
       return ["素材库", "播放"];
+    case "collection":
+      return ["库", "收藏夹"];
     case "library":
       return [
         "素材库",
@@ -73,6 +76,10 @@ function App() {
           navigate({ page: "library", view: "all" });
           return true;
         }
+        if (route.page === "collection") {
+          navigate({ page: "library", view: "all" });
+          return true;
+        }
         setExitConfirm(true);
         return true;
       }),
@@ -98,7 +105,10 @@ function App() {
               tag={route.view === "tag" ? route.tag : undefined}
             />
           )}
-          {route.page === "player" && <PlayerPage id={route.id} />}
+          {route.page === "player" && (
+            <PlayerPage id={route.id} cue={route.cue} />
+          )}
+          {route.page === "collection" && <CollectionPage />}
           {route.page === "settings" && <SettingsPage />}
           {route.page === "dev" &&
             (showDevPage ? <DevComponentsPage /> : <LibraryPage view="all" />)}

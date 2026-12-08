@@ -33,6 +33,49 @@ export interface TagRow {
   mediaCount: number;
 }
 
+/** 收藏条目上挂的标签。 */
+export interface CollectionTagRef {
+  id: string;
+  name: string;
+}
+
+/** 收藏夹列表的一行。 */
+export interface CollectionRow {
+  id: number;
+  mediaId: string;
+  subtitleId: string;
+  cueIndex: number;
+  startMs: number;
+  endMs: number;
+  sentenceText: string;
+  createdAt: number;
+  /** 来自 media 表，素材改名后会跟着变。 */
+  mediaFileName: string;
+  mediaTitle: string;
+  tags: CollectionTagRef[];
+}
+
+/** 来源筛选下拉项。 */
+export interface CollectionSource {
+  mediaId: string;
+  fileName: string;
+  title: string;
+  count: number;
+}
+
+/** 标签筛选下拉项。 */
+export interface CollectionTagCount {
+  id: string;
+  name: string;
+  count: number;
+}
+
+/** 收藏 / 取消收藏的结果。 */
+export interface CollectionToggleResult {
+  collected: boolean;
+  id: number | null;
+}
+
 export interface MediaCounts {
   total: number;
   recent: number;

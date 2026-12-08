@@ -1,6 +1,12 @@
 import { useEffect, useState } from "react";
-import { History, Library, Settings, Tag as TagIcon, X } from "lucide-react";
-import { mediaApi, tagApi, type MediaCounts, type TagRow } from "../api";
+import { History, Library, Settings, Star, Tag as TagIcon, X } from "lucide-react";
+import {
+  collectionApi,
+  mediaApi,
+  tagApi,
+  type MediaCounts,
+  type TagRow,
+} from "../api";
 import { navigate, type Route } from "../app/router";
 import { ConfirmDialog } from "../ui/ConfirmDialog";
 import { useImportStore } from "../ui/importStore";
@@ -29,6 +35,7 @@ export function Sidebar({ route }: SidebarProps) {
   const bump = useImportStore((state) => state.bump);
   const [counts, setCounts] = useState<MediaCounts | null>(null);
   const [tags, setTags] = useState<TagRow[]>([]);
+  const [collected, setCollected] = useState(0);
   const [tagToDelete, setTagToDelete] = useState<TagRow | null>(null);
   const [deleting, setDeleting] = useState(false);
 
@@ -39,6 +46,23 @@ export function Sidebar({ route }: SidebarProps) {
       .then((next) => {
         if (!disposed) {
           setCounts(next);
+        }
+      })
+      .catch(() => {
+        // 错误提示已由 api 层统一处理。
+      });
+    return () => {
+      disposed = true;
+    };
+  }, [version]);
+
+  useEffect(() => {
+    let disposed = false;
+    collectionApi
+      .count()
+      .then((next) => {
+        if (!disposed) {
+          setCollected(next);
         }
       })
       .catch(() => {
@@ -123,6 +147,16 @@ export function Sidebar({ route }: SidebarProps) {
         {counts && counts.recent > 0 && (
           <span className="nav-count">{counts.recent}</span>
         )}
+      </button>
+
+      <button
+        type="button"
+        className={`nav-item${route.page === "collection" ? " on" : ""}`}
+        onClick={() => navigate({ page: "collection" })}
+      >
+        <Star size={15} />
+        <span>收藏夹</span>
+        {collected > 0 && <span className="nav-count">{collected}</span>}
       </button>
 
       {tags.length > 0 && (

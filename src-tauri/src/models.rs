@@ -41,6 +41,60 @@ pub struct TagRow {
     pub media_count: i64,
 }
 
+/// 句子收藏的切换结果。
+#[derive(Debug, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ToggleResult {
+    /// true 表示本次是「收藏」，false 表示「取消收藏」。
+    pub collected: bool,
+    /// 收藏条目的自增 id；取消收藏时返回被删掉的 id。
+    pub id: Option<i64>,
+}
+
+/// 收藏条目上挂的标签，只要 id 与名字。
+#[derive(Debug, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct CollectionTagRef {
+    pub id: String,
+    pub name: String,
+}
+
+/// 收藏夹列表的一行。来源文件名与标题从 `media` 关联读出，不做快照。
+#[derive(Debug, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct CollectionRow {
+    pub id: i64,
+    pub media_id: String,
+    pub subtitle_id: String,
+    pub cue_index: i64,
+    pub start_ms: i64,
+    pub end_ms: i64,
+    pub sentence_text: String,
+    pub created_at: i64,
+    pub media_file_name: String,
+    pub media_title: String,
+    pub tags: Vec<CollectionTagRef>,
+}
+
+/// 来源筛选下拉的一项。
+#[derive(Debug, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct CollectionSource {
+    pub media_id: String,
+    pub file_name: String,
+    pub title: String,
+    pub count: i64,
+}
+
+/// 标签筛选下拉的一项，只统计被收藏引用的收藏标签。
+#[derive(Debug, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct CollectionTagCount {
+    pub id: String,
+    pub name: String,
+    pub count: i64,
+}
+
 #[derive(Debug, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct MediaCounts {

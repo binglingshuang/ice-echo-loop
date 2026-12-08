@@ -1,7 +1,7 @@
 import { useEffect, useMemo, useRef, useState } from "react";
 import type { PointerEvent as ReactPointerEvent, Ref } from "react";
 import { useVirtualizer } from "@tanstack/react-virtual";
-import { ArrowDownToLine, Captions, FilePlus2 } from "lucide-react";
+import { ArrowDownToLine, Captions, FilePlus2, Star } from "lucide-react";
 import type { CueRow, SubtitleRow } from "../api/types";
 import { formatCueTime, formatOffset } from "../lib/subtitle";
 import { Button } from "../ui/Button";
@@ -23,6 +23,10 @@ interface SubtitlePanelProps {
   onEncodingChange: (value: string) => void;
   /** 点击句子跳到该句起点并继续播放。 */
   onSeekCue: (cue: CueRow) => void;
+  /** 当前字幕下已收藏的句序号，`Set` 让虚拟列表每行 O(1) 查询。 */
+  collectedCues: Set<number>;
+  /** 点星：未收藏开收藏气泡、已收藏开编辑气泡，锚点用于定位气泡。 */
+  onCollectCue: (cue: CueRow, anchor: HTMLElement) => void;
   /** 抽屉模式（手机竖屏）：给 aside 挂 ref、顶部把手与展开开关。为空时是普通侧栏。 */
   rootRef?: Ref<HTMLElement>;
   drawer?: {
@@ -60,6 +64,8 @@ export function SubtitlePanel({
   onLoadSubtitle,
   onEncodingChange,
   onSeekCue,
+  collectedCues,
+  onCollectCue,
   rootRef,
   drawer,
 }: SubtitlePanelProps) {
@@ -423,6 +429,44 @@ export function SubtitlePanel({
                       </div>
                       <span className="cue-text">{cue.text}</span>
                     </div>
+                    <button
+                      type="button"
+                      className={`cue-star${
+                        collectedCues.has(cue.index) ? " is-on" : ""
+                      }`}
+                      aria-label={
+                        collectedCues.has(cue.index)
+                          ? "编辑这句的收藏标签"
+                          : "收藏这句"
+                      }
+                      aria-pressed={collectedCues.has(cue.index)}
+                      title={
+                        collectedCues.has(cue.index)
+                          ? "已收藏 · 点击编辑标签"
+                          : "收藏这句"
+                      }
+                      // 星标不能触发「点句跳转」，按下、抬起、点击都要拦。
+                      onPointerDown={(event) => event.stopPropagation()}
+                      onPointerUp={(event) => event.stopPropagation()}
+                      onClick={(event) => {
+                        event.stopPropagation();
+                        onCollectCue(cue, event.currentTarget);
+                      }}
+                      onKeyDown={(event) => {
+                        if (event.key === "Enter" || event.key === " ") {
+                          event.stopPropagation();
+                        }
+                      }}
+                    >
+                      <Star
+                        size={15}
+                        fill={
+                          collectedCues.has(cue.index)
+                            ? "currentColor"
+                            : "none"
+                        }
+                      />
+                    </button>
                   </div>
                 );
               })}

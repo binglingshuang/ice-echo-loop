@@ -15,7 +15,7 @@ use std::time::{SystemTime, UNIX_EPOCH};
 use tauri::{AppHandle, Manager};
 
 /// 当前数据库结构版本，写入 `PRAGMA user_version`。
-pub const SCHEMA_VERSION: i64 = 4;
+pub const SCHEMA_VERSION: i64 = 5;
 
 /// 自定义数据目录指针文件，固定放在默认应用数据目录下，
 /// 这样即使数据搬到别的盘，下次启动也知道去哪儿找。
@@ -108,6 +108,54 @@ CREATE TABLE IF NOT EXISTS media_tag (
 );
 
 CREATE INDEX IF NOT EXISTS idx_media_tag_tag ON media_tag (tag_id);
+"#;
+
+/// v5 之一：`tag` 增加 `scope`，区分素材标签与收藏标签。
+///
+/// SQLite 无法直接改列级唯一约束，只能重建表。名称的唯一性从「全局唯一」
+/// 放宽为「同一 scope 内唯一」，这样 `难点` 可以同时是素材标签和收藏标签。
+/// 重建期间调用方必须关闭外键（见 `migrate_v5`），否则 `DROP TABLE tag`
+/// 会连带清空 `media_tag`。
+const SCHEMA_V5_TAG: &str = r#"
+CREATE TABLE tag_v5 (
+    id         TEXT PRIMARY KEY,
+    name       TEXT NOT NULL COLLATE NOCASE,
+    scope      TEXT NOT NULL DEFAULT 'media' CHECK (scope IN ('media', 'collection')),
+    created_at INTEGER NOT NULL,
+    UNIQUE (name, scope)
+);
+
+INSERT INTO tag_v5 (id, name, scope, created_at)
+    SELECT id, name, 'media', created_at FROM tag;
+
+DROP TABLE tag;
+ALTER TABLE tag_v5 RENAME TO tag;
+"#;
+
+/// v5 之二：句子收藏。`(subtitle_id, cue_index)` 唯一，保证一句只能收藏一次；
+/// 素材与字幕被删除时收藏随外键级联清除。
+const SCHEMA_V5_COLLECTION: &str = r#"
+CREATE TABLE IF NOT EXISTS collection (
+    id            INTEGER PRIMARY KEY AUTOINCREMENT,
+    media_id      TEXT NOT NULL REFERENCES media(id) ON DELETE CASCADE,
+    subtitle_id   TEXT NOT NULL REFERENCES subtitle(id) ON DELETE CASCADE,
+    cue_index     INTEGER NOT NULL,
+    start_ms      INTEGER NOT NULL,
+    end_ms        INTEGER NOT NULL,
+    sentence_text TEXT NOT NULL,
+    created_at    INTEGER NOT NULL,
+    UNIQUE (subtitle_id, cue_index)
+);
+
+CREATE TABLE IF NOT EXISTS collection_tag (
+    collection_id INTEGER NOT NULL REFERENCES collection(id) ON DELETE CASCADE,
+    tag_id        TEXT NOT NULL REFERENCES tag(id) ON DELETE CASCADE,
+    PRIMARY KEY (collection_id, tag_id)
+);
+
+CREATE INDEX IF NOT EXISTS idx_collection_created ON collection (created_at);
+CREATE INDEX IF NOT EXISTS idx_collection_media ON collection (media_id);
+CREATE INDEX IF NOT EXISTS idx_collection_tag_tag ON collection_tag (tag_id);
 "#;
 
 /// 首次启动写入的默认偏好（已存在的 key 不覆盖）。
@@ -233,11 +281,49 @@ pub fn migrate(conn: &Connection) -> rusqlite::Result<()> {
 
     if version < 4 {
         conn.execute_batch(SCHEMA_V4)?;
+        conn.pragma_update(None, "user_version", 4)?;
+        version = 4;
+    }
+
+    if version < 5 {
+        migrate_v5(conn)?;
         conn.pragma_update(None, "user_version", SCHEMA_VERSION)?;
     }
 
     seed_default_preferences(conn)?;
     Ok(())
+}
+
+/// v4 → v5：重建 `tag`（加 `scope`），新建收藏两表。
+///
+/// 重建表必须在关闭外键的情况下进行，且该 PRAGMA 不能在事务内切换，
+/// 所以顺序是「关外键 → 事务内重建并校验 → 提交 → 恢复外键」。
+fn migrate_v5(conn: &Connection) -> rusqlite::Result<()> {
+    conn.pragma_update(None, "foreign_keys", "OFF")?;
+
+    let result = (|| -> rusqlite::Result<()> {
+        let tx = conn.unchecked_transaction()?;
+        tx.execute_batch(SCHEMA_V5_TAG)?;
+        tx.execute_batch(SCHEMA_V5_COLLECTION)?;
+
+        // 重建表最容易在 `media_tag` 上留下断链，提交前先确认没有。
+        let broken: i64 =
+            tx.query_row("SELECT COUNT(*) FROM pragma_foreign_key_check", [], |row| {
+                row.get(0)
+            })?;
+        if broken > 0 {
+            return Err(rusqlite::Error::SqliteFailure(
+                rusqlite::ffi::Error::new(rusqlite::ffi::SQLITE_CONSTRAINT),
+                Some(format!("迁移后发现 {broken} 处外键断链")),
+            ));
+        }
+
+        tx.commit()
+    })();
+
+    // 无论成败都要把外键打开，否则后续写入失去保护。
+    conn.pragma_update(None, "foreign_keys", "ON")?;
+    result
 }
 
 fn seed_default_preferences(conn: &Connection) -> rusqlite::Result<()> {
@@ -429,6 +515,8 @@ mod tests {
         assert_eq!(
             tables,
             vec![
+                "collection",
+                "collection_tag",
                 "cue",
                 "media",
                 "media_tag",
@@ -452,6 +540,9 @@ mod tests {
         assert_eq!(
             indexes,
             vec![
+                "idx_collection_created",
+                "idx_collection_media",
+                "idx_collection_tag_tag",
                 "idx_cue_subtitle_index",
                 "idx_media_hash",
                 "idx_media_last_played",
@@ -530,6 +621,140 @@ mod tests {
             .query_row("PRAGMA user_version", [], |r| r.get(0))
             .unwrap();
         assert_eq!(version, SCHEMA_VERSION);
+    }
+
+    #[test]
+    fn upgrades_v4_and_keeps_media_tags() {
+        let conn = Connection::open_in_memory().unwrap();
+        conn.pragma_update(None, "foreign_keys", "ON").unwrap();
+        for batch in [SCHEMA_V1, SCHEMA_V2, SCHEMA_V3, SCHEMA_V4] {
+            conn.execute_batch(batch).unwrap();
+        }
+        conn.pragma_update(None, "user_version", 4).unwrap();
+        conn.execute(
+            "INSERT INTO media (id, title, file_name, path, type, added_at) \
+             VALUES ('m1', 'old', 'a.mp4', 'media/a.mp4', 'video', 0)",
+            [],
+        )
+        .unwrap();
+        conn.execute(
+            "INSERT INTO tag (id, name, created_at) VALUES ('t1', '难点', 1)",
+            [],
+        )
+        .unwrap();
+        conn.execute(
+            "INSERT INTO media_tag (media_id, tag_id) VALUES ('m1', 't1')",
+            [],
+        )
+        .unwrap();
+
+        migrate(&conn).unwrap();
+
+        let scope: String = conn
+            .query_row("SELECT scope FROM tag WHERE id = 't1'", [], |r| r.get(0))
+            .unwrap();
+        assert_eq!(scope, "media", "旧标签应全部落到 media scope");
+
+        let links: i64 = conn
+            .query_row("SELECT COUNT(*) FROM media_tag WHERE media_id = 'm1'", [], |r| {
+                r.get(0)
+            })
+            .unwrap();
+        assert_eq!(links, 1, "重建 tag 表不能丢掉素材关联");
+
+        let broken: i64 = conn
+            .query_row("SELECT COUNT(*) FROM pragma_foreign_key_check", [], |r| {
+                r.get(0)
+            })
+            .unwrap();
+        assert_eq!(broken, 0);
+    }
+
+    #[test]
+    fn tag_name_is_unique_within_scope_only() {
+        let conn = memory_db();
+        conn.execute(
+            "INSERT INTO tag (id, name, scope, created_at) VALUES ('a', '难点', 'media', 1)",
+            [],
+        )
+        .unwrap();
+        conn.execute(
+            "INSERT INTO tag (id, name, scope, created_at) VALUES ('b', '难点', 'collection', 1)",
+            [],
+        )
+        .unwrap();
+        // 同 scope 同名（大小写不敏感）应被拒绝。
+        assert!(conn
+            .execute(
+                "INSERT INTO tag (id, name, scope, created_at) VALUES ('c', '难点', 'media', 1)",
+                [],
+            )
+            .is_err());
+        // scope 只允许两个取值。
+        assert!(conn
+            .execute(
+                "INSERT INTO tag (id, name, scope, created_at) VALUES ('d', 'x', 'other', 1)",
+                [],
+            )
+            .is_err());
+    }
+
+    #[test]
+    fn collections_cascade_with_media_and_subtitle() {
+        let conn = memory_db();
+        conn.execute(
+            "INSERT INTO media (id, title, file_name, path, type, added_at) \
+             VALUES ('m1', 'a', 'a.mp4', 'media/a.mp4', 'video', 0)",
+            [],
+        )
+        .unwrap();
+        conn.execute(
+            "INSERT INTO subtitle (id, media_id, path, format) \
+             VALUES ('s1', 'm1', 'media/a.srt', 'srt')",
+            [],
+        )
+        .unwrap();
+        conn.execute(
+            "INSERT INTO cue (subtitle_id, \"index\", start_ms, end_ms, text) \
+             VALUES ('s1', 0, 0, 100, '你好')",
+            [],
+        )
+        .unwrap();
+        conn.execute(
+            "INSERT INTO collection (media_id, subtitle_id, cue_index, start_ms, end_ms, sentence_text, created_at) \
+             VALUES ('m1', 's1', 0, 0, 100, '你好', 1)",
+            [],
+        )
+        .unwrap();
+
+        conn.execute("DELETE FROM media WHERE id = 'm1'", []).unwrap();
+
+        let left: i64 = conn
+            .query_row("SELECT COUNT(*) FROM collection", [], |r| r.get(0))
+            .unwrap();
+        assert_eq!(left, 0, "素材删除后收藏应级联清除");
+    }
+
+    #[test]
+    fn collection_rejects_duplicate_cue() {
+        let conn = memory_db();
+        conn.execute(
+            "INSERT INTO media (id, title, file_name, path, type, added_at) \
+             VALUES ('m1', 'a', 'a.mp4', 'media/a.mp4', 'video', 0)",
+            [],
+        )
+        .unwrap();
+        conn.execute(
+            "INSERT INTO subtitle (id, media_id, path, format) \
+             VALUES ('s1', 'm1', 'media/a.srt', 'srt')",
+            [],
+        )
+        .unwrap();
+        let insert = "INSERT INTO collection \
+             (media_id, subtitle_id, cue_index, start_ms, end_ms, sentence_text, created_at) \
+             VALUES ('m1', 's1', 0, 0, 100, '你好', 1)";
+        conn.execute(insert, []).unwrap();
+        assert!(conn.execute(insert, []).is_err(), "同一句只能收藏一次");
     }
 
     #[test]

@@ -6,7 +6,9 @@ export type Route =
   | { page: "library"; view: "all" | "recent" }
   | { page: "library"; view: "tag"; tag: string }
   | { page: "settings" }
-  | { page: "player"; id: string }
+  /** `cue` 为可选句序号：从收藏夹跳过来时定位到该句。 */
+  | { page: "player"; id: string; cue?: number }
+  | { page: "collection" }
   | { page: "dev" };
 
 function decodeSegment(raw: string): string {
@@ -15,6 +17,15 @@ function decodeSegment(raw: string): string {
   } catch {
     return raw;
   }
+}
+
+/** 路径里只接受纯数字的句序号，其余一律当作没有。 */
+function parseCue(raw: string | undefined): number | undefined {
+  if (!raw || !/^\d+$/.test(raw)) {
+    return undefined;
+  }
+  const value = Number(raw);
+  return Number.isSafeInteger(value) ? value : undefined;
 }
 
 function parseHash(hash: string): Route {
@@ -30,8 +41,16 @@ function parseHash(hash: string): Route {
     return { page: "dev" };
   }
 
+  if (section === "collection") {
+    return { page: "collection" };
+  }
+
   if (section === "player" && second) {
-    return { page: "player", id: decodeURIComponent(second) };
+    return {
+      page: "player",
+      id: decodeURIComponent(second),
+      cue: parseCue(segments[2]),
+    };
   }
 
   if (section === "library") {
@@ -59,8 +78,12 @@ export function routeToHash(route: Route): string {
       return "#/settings";
     case "dev":
       return "#/dev/components";
+    case "collection":
+      return "#/collection";
     case "player":
-      return `#/player/${encodeURIComponent(route.id)}`;
+      return route.cue != null
+        ? `#/player/${encodeURIComponent(route.id)}/${route.cue}`
+        : `#/player/${encodeURIComponent(route.id)}`;
     case "library":
       return route.view === "tag"
         ? `#/library/tag/${encodeURIComponent(route.tag)}`

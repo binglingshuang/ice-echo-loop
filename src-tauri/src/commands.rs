@@ -4,7 +4,8 @@
 use crate::db::{self, Db};
 use crate::error::AppError;
 use crate::models::{
-    AppPaths, CueRow, MediaCounts, MediaRow, StorageInfo, SubtitleLoadResult, SubtitleRow, TagRow,
+    AppPaths, CollectionRow, CollectionSource, CollectionTagCount, CollectionTagRef, CueRow,
+    MediaCounts, MediaRow, StorageInfo, SubtitleLoadResult, SubtitleRow, TagRow, ToggleResult,
 };
 use crate::subtitle;
 use rusqlite::{Connection, OptionalExtension};
@@ -295,6 +296,69 @@ fn normalize_tag_name(raw: &str) -> Result<String, AppError> {
     Ok(name.to_string())
 }
 
+/// 清洗一组标签名：去空、大小写不敏感去重、限量。素材与收藏共用同一条规则，
+/// 只有上限与提示语不同。
+fn clean_tag_names(
+    tags: Vec<String>,
+    max: usize,
+    overflow: &str,
+) -> Result<Vec<String>, AppError> {
+    let mut cleaned: Vec<String> = Vec::new();
+    for raw in tags {
+        let name = normalize_tag_name(&raw)?;
+        if name.is_empty() {
+            continue;
+        }
+        if cleaned
+            .iter()
+            .any(|existing| existing.eq_ignore_ascii_case(&name))
+        {
+            continue;
+        }
+        cleaned.push(name);
+    }
+    if cleaned.len() > max {
+        return Err(AppError::invalid(overflow));
+    }
+    Ok(cleaned)
+}
+
+/// 在指定 `scope` 内查或建标签，返回 `(标签 id, 落库时的原始写法)`。
+/// 同名标签在两个 scope 下是两条独立记录，互不影响。
+fn ensure_tag(
+    conn: &Connection,
+    name: &str,
+    scope: &str,
+) -> Result<(String, String), AppError> {
+    let existing: Option<(String, String)> = conn
+        .query_row(
+            "SELECT id, name FROM tag WHERE name = ?1 AND scope = ?2",
+            rusqlite::params![name, scope],
+            |row| Ok((row.get(0)?, row.get(1)?)),
+        )
+        .optional()?;
+    if let Some(found) = existing {
+        return Ok(found);
+    }
+
+    let id = Uuid::new_v4().to_string();
+    conn.execute(
+        "INSERT INTO tag (id, name, scope, created_at) VALUES (?1, ?2, ?3, ?4)",
+        rusqlite::params![id, name, scope, db::now_ms()],
+    )?;
+    Ok((id, name.to_string()))
+}
+
+/// 清理没有任何收藏引用的收藏标签；素材标签不参与，避免动到现有数据。
+fn cleanup_orphan_collection_tags(conn: &Connection) -> Result<(), AppError> {
+    conn.execute(
+        "DELETE FROM tag WHERE scope = 'collection' \
+         AND id NOT IN (SELECT tag_id FROM collection_tag)",
+        [],
+    )?;
+    Ok(())
+}
+
 /// 全部标签及关联素材数，按名称排序；侧栏与标签选择器共用。
 #[tauri::command]
 pub fn tag_list(db: State<'_, Db>) -> Result<Vec<TagRow>, AppError> {
@@ -302,6 +366,7 @@ pub fn tag_list(db: State<'_, Db>) -> Result<Vec<TagRow>, AppError> {
         let mut stmt = conn.prepare(
             "SELECT t.id, t.name, COUNT(mt.media_id) FROM tag t \
              LEFT JOIN media_tag mt ON mt.tag_id = t.id \
+             WHERE t.scope = 'media' \
              GROUP BY t.id, t.name ORDER BY t.name COLLATE NOCASE",
         )?;
         let rows = stmt
@@ -325,20 +390,7 @@ pub fn media_set_tags(
     id: String,
     tags: Vec<String>,
 ) -> Result<Vec<String>, AppError> {
-    let mut cleaned: Vec<String> = Vec::new();
-    for raw in tags {
-        let name = normalize_tag_name(&raw)?;
-        if name.is_empty() {
-            continue;
-        }
-        if cleaned.iter().any(|existing| existing.eq_ignore_ascii_case(&name)) {
-            continue;
-        }
-        cleaned.push(name);
-    }
-    if cleaned.len() > 20 {
-        return Err(AppError::invalid("一个素材最多添加 20 个标签"));
-    }
+    let cleaned = clean_tag_names(tags, 20, "一个素材最多添加 20 个标签")?;
 
     with_conn(&db, |conn| {
         let exists: i64 = conn.query_row(
@@ -355,24 +407,7 @@ pub fn media_set_tags(
 
         let mut stored_names = Vec::new();
         for name in &cleaned {
-            let existing: Option<(String, String)> = tx
-                .query_row("SELECT id, name FROM tag WHERE name = ?1", [name], |row| {
-                    Ok((row.get(0)?, row.get(1)?))
-                })
-                .optional()?;
-
-            let (tag_id, stored) = match existing {
-                Some((tag_id, stored)) => (tag_id, stored),
-                None => {
-                    let tag_id = Uuid::new_v4().to_string();
-                    tx.execute(
-                        "INSERT INTO tag (id, name, created_at) VALUES (?1, ?2, ?3)",
-                        rusqlite::params![tag_id, name, db::now_ms()],
-                    )?;
-                    (tag_id, name.clone())
-                }
-            };
-
+            let (tag_id, stored) = ensure_tag(&tx, name, "media")?;
             tx.execute(
                 "INSERT OR IGNORE INTO media_tag (media_id, tag_id) VALUES (?1, ?2)",
                 rusqlite::params![id, tag_id],
@@ -389,12 +424,335 @@ pub fn media_set_tags(
 #[tauri::command]
 pub fn tag_delete(db: State<'_, Db>, id: String) -> Result<(), AppError> {
     with_conn(&db, |conn| {
-        let changed = conn.execute("DELETE FROM tag WHERE id = ?1", [&id])?;
+        let changed = conn.execute(
+            "DELETE FROM tag WHERE id = ?1 AND scope = 'media'",
+            [&id],
+        )?;
         if changed == 0 {
-            return Err(AppError::not_found("标签不存在"));
+            // 收藏标签没有管理入口，命中这里多半是误传了收藏侧的 id。
+            let is_collection: i64 = conn.query_row(
+                "SELECT COUNT(*) FROM tag WHERE id = ?1",
+                [&id],
+                |row| row.get(0),
+            )?;
+            return Err(if is_collection > 0 {
+                AppError::invalid("收藏标签不能从这里删除")
+            } else {
+                AppError::not_found("标签不存在")
+            });
         }
         Ok(())
     })
+}
+
+// ---------- collection ----------
+
+/// 一条收藏最多挂几个标签。句子级标签宜少，过多会挡住宿主内容。
+const COLLECTION_TAG_LIMIT: usize = 5;
+
+/// 收藏 / 取消收藏的共用实现，拆出来是为了能脱离 Tauri State 直接测。
+///
+/// 句子的时间与文本一律按 `(subtitle_id, cue_index)` 回查 `cue`，不接受前端传值。
+fn toggle_collection(
+    conn: &Connection,
+    subtitle_id: &str,
+    cue_index: i64,
+    tags: Vec<String>,
+) -> Result<ToggleResult, AppError> {
+    let cue: Option<(i64, i64, String, String)> = conn
+        .query_row(
+            "SELECT c.start_ms, c.end_ms, c.text, s.media_id \
+             FROM cue c JOIN subtitle s ON s.id = c.subtitle_id \
+             WHERE c.subtitle_id = ?1 AND c.\"index\" = ?2",
+            rusqlite::params![subtitle_id, cue_index],
+            |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?, row.get(3)?)),
+        )
+        .optional()?;
+    let Some((start_ms, end_ms, text, media_id)) = cue else {
+        return Err(AppError::not_found("句子不存在"));
+    };
+
+    let existing: Option<i64> = conn
+        .query_row(
+            "SELECT id FROM collection WHERE subtitle_id = ?1 AND cue_index = ?2",
+            rusqlite::params![subtitle_id, cue_index],
+            |row| row.get(0),
+        )
+        .optional()?;
+
+    if let Some(id) = existing {
+        let tx = conn.unchecked_transaction()?;
+        tx.execute("DELETE FROM collection WHERE id = ?1", [id])?;
+        cleanup_orphan_collection_tags(&tx)?;
+        tx.commit()?;
+        return Ok(ToggleResult {
+            collected: false,
+            id: Some(id),
+        });
+    }
+
+    // 先校验标签，避免标签非法时报了错却已经写进收藏。
+    let cleaned = clean_tag_names(tags, COLLECTION_TAG_LIMIT, "一条收藏最多 5 个标签")?;
+
+    let tx = conn.unchecked_transaction()?;
+    tx.execute(
+        "INSERT INTO collection \
+         (media_id, subtitle_id, cue_index, start_ms, end_ms, sentence_text, created_at) \
+         VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7)",
+        rusqlite::params![
+            media_id,
+            subtitle_id,
+            cue_index,
+            start_ms,
+            end_ms,
+            text,
+            db::now_ms()
+        ],
+    )?;
+    let id = tx.last_insert_rowid();
+
+    for name in &cleaned {
+        let (tag_id, _) = ensure_tag(&tx, name, "collection")?;
+        tx.execute(
+            "INSERT OR IGNORE INTO collection_tag (collection_id, tag_id) VALUES (?1, ?2)",
+            rusqlite::params![id, tag_id],
+        )?;
+    }
+    tx.commit()?;
+
+    Ok(ToggleResult {
+        collected: true,
+        id: Some(id),
+    })
+}
+
+/// 某条字幕下已收藏的句序号，播放页初始化星标用。
+fn collected_cue_indices(conn: &Connection, subtitle_id: &str) -> Result<Vec<i64>, AppError> {
+    let mut stmt = conn.prepare(
+        "SELECT cue_index FROM collection WHERE subtitle_id = ?1 ORDER BY cue_index",
+    )?;
+    let rows = stmt
+        .query_map([subtitle_id], |row| row.get::<_, i64>(0))?
+        .collect::<rusqlite::Result<Vec<_>>>()?;
+    Ok(rows)
+}
+
+/// 收藏 / 取消收藏某一句（幂等切换）。
+#[tauri::command]
+pub fn collection_toggle(
+    db: State<'_, Db>,
+    subtitle_id: String,
+    cue_index: i64,
+    tags: Vec<String>,
+) -> Result<ToggleResult, AppError> {
+    with_conn(&db, |conn| {
+        toggle_collection(conn, &subtitle_id, cue_index, tags)
+    })
+}
+
+/// 该字幕下已收藏的句序号集合。
+#[tauri::command]
+pub fn collection_collected_cues(
+    db: State<'_, Db>,
+    subtitle_id: String,
+) -> Result<Vec<i64>, AppError> {
+    with_conn(&db, |conn| collected_cue_indices(conn, &subtitle_id))
+}
+
+/// 收藏列表：一条 SQL 取主表 + 素材 + 标签，标签在 Rust 侧按行归并，
+/// 避免「1000 条收藏 = 1000 次查标签」。排序固定为收藏时间倒序，
+/// 时间相同按 id 倒序，保证结果稳定。
+fn list_collections(
+    conn: &Connection,
+    source_media_id: Option<&str>,
+    tag_id: Option<&str>,
+) -> Result<Vec<CollectionRow>, AppError> {
+    let mut stmt = conn.prepare(
+        "SELECT c.id, c.media_id, c.subtitle_id, c.cue_index, c.start_ms, c.end_ms, \
+                c.sentence_text, c.created_at, m.file_name, m.title, t.id, t.name \
+         FROM collection c \
+         JOIN media m ON m.id = c.media_id \
+         LEFT JOIN collection_tag ct ON ct.collection_id = c.id \
+         LEFT JOIN tag t ON t.id = ct.tag_id \
+         WHERE (?1 IS NULL OR c.media_id = ?1) \
+           AND (?2 IS NULL OR EXISTS ( \
+                 SELECT 1 FROM collection_tag x \
+                 WHERE x.collection_id = c.id AND x.tag_id = ?2)) \
+         ORDER BY c.created_at DESC, c.id DESC, t.name COLLATE NOCASE",
+    )?;
+
+    let mut rows = stmt.query(rusqlite::params![source_media_id, tag_id])?;
+    let mut out: Vec<CollectionRow> = Vec::new();
+    while let Some(row) = rows.next()? {
+        let id: i64 = row.get(0)?;
+
+        if out.last().map(|last| last.id) != Some(id) {
+            out.push(CollectionRow {
+                id,
+                media_id: row.get(1)?,
+                subtitle_id: row.get(2)?,
+                cue_index: row.get(3)?,
+                start_ms: row.get(4)?,
+                end_ms: row.get(5)?,
+                sentence_text: row.get(6)?,
+                created_at: row.get(7)?,
+                media_file_name: row.get(8)?,
+                media_title: row.get(9)?,
+                tags: Vec::new(),
+            });
+        }
+
+        let tag: Option<(String, String)> = match (row.get(10)?, row.get(11)?) {
+            (Some(tag_id), Some(name)) => Some((tag_id, name)),
+            _ => None,
+        };
+        if let (Some((tag_id, name)), Some(last)) = (tag, out.last_mut()) {
+            last.tags.push(CollectionTagRef {
+                id: tag_id,
+                name,
+            });
+        }
+    }
+
+    Ok(out)
+}
+
+/// 来源筛选下拉：按文件名排序，带各自的收藏数。
+fn collection_source_list(conn: &Connection) -> Result<Vec<CollectionSource>, AppError> {
+    let mut stmt = conn.prepare(
+        "SELECT c.media_id, m.file_name, m.title, COUNT(*) \
+         FROM collection c JOIN media m ON m.id = c.media_id \
+         GROUP BY c.media_id, m.file_name, m.title \
+         ORDER BY m.file_name COLLATE NOCASE",
+    )?;
+    let rows = stmt
+        .query_map([], |row| {
+            Ok(CollectionSource {
+                media_id: row.get(0)?,
+                file_name: row.get(1)?,
+                title: row.get(2)?,
+                count: row.get(3)?,
+            })
+        })?
+        .collect::<rusqlite::Result<Vec<_>>>()?;
+    Ok(rows)
+}
+
+/// 标签筛选下拉：只返回 `collection` scope 且确实被引用的标签。
+fn collection_tag_counts(conn: &Connection) -> Result<Vec<CollectionTagCount>, AppError> {
+    let mut stmt = conn.prepare(
+        "SELECT t.id, t.name, COUNT(ct.collection_id) \
+         FROM tag t JOIN collection_tag ct ON ct.tag_id = t.id \
+         WHERE t.scope = 'collection' \
+         GROUP BY t.id, t.name ORDER BY t.name COLLATE NOCASE",
+    )?;
+    let rows = stmt
+        .query_map([], |row| {
+            Ok(CollectionTagCount {
+                id: row.get(0)?,
+                name: row.get(1)?,
+                count: row.get(2)?,
+            })
+        })?
+        .collect::<rusqlite::Result<Vec<_>>>()?;
+    Ok(rows)
+}
+
+fn collection_total(conn: &Connection) -> Result<i64, AppError> {
+    Ok(conn.query_row("SELECT COUNT(*) FROM collection", [], |row| row.get(0))?)
+}
+
+/// 收藏列表，支持按来源、按标签单独或组合筛选。
+#[tauri::command]
+pub fn collection_list(
+    db: State<'_, Db>,
+    source_media_id: Option<String>,
+    tag_id: Option<String>,
+) -> Result<Vec<CollectionRow>, AppError> {
+    with_conn(&db, |conn| {
+        list_collections(conn, source_media_id.as_deref(), tag_id.as_deref())
+    })
+}
+
+#[tauri::command]
+pub fn collection_sources(db: State<'_, Db>) -> Result<Vec<CollectionSource>, AppError> {
+    with_conn(&db, |conn| collection_source_list(conn))
+}
+
+#[tauri::command]
+pub fn collection_tags(db: State<'_, Db>) -> Result<Vec<CollectionTagCount>, AppError> {
+    with_conn(&db, |conn| collection_tag_counts(conn))
+}
+
+#[tauri::command]
+pub fn collection_count(db: State<'_, Db>) -> Result<i64, AppError> {
+    with_conn(&db, |conn| collection_total(conn))
+}
+
+/// 覆盖式更新一条收藏的标签：传入的即最终集合，空数组表示清空。
+fn update_collection_tags(
+    conn: &Connection,
+    id: i64,
+    tags: Vec<String>,
+) -> Result<Vec<CollectionTagRef>, AppError> {
+    let exists: i64 = conn.query_row(
+        "SELECT COUNT(*) FROM collection WHERE id = ?1",
+        [id],
+        |row| row.get(0),
+    )?;
+    if exists == 0 {
+        return Err(AppError::not_found("该收藏已不存在"));
+    }
+
+    let cleaned = clean_tag_names(tags, COLLECTION_TAG_LIMIT, "一条收藏最多 5 个标签")?;
+
+    let tx = conn.unchecked_transaction()?;
+    tx.execute("DELETE FROM collection_tag WHERE collection_id = ?1", [id])?;
+
+    let mut stored = Vec::new();
+    for name in &cleaned {
+        let (tag_id, name) = ensure_tag(&tx, name, "collection")?;
+        tx.execute(
+            "INSERT OR IGNORE INTO collection_tag (collection_id, tag_id) VALUES (?1, ?2)",
+            rusqlite::params![id, tag_id],
+        )?;
+        stored.push(CollectionTagRef { id: tag_id, name });
+    }
+
+    cleanup_orphan_collection_tags(&tx)?;
+    tx.commit()?;
+    Ok(stored)
+}
+
+/// 批量删除收藏（单条删除也走这里，传一元数组）。返回实际删除条数。
+/// 不存在的 id 直接跳过，重复调用不报错。
+fn delete_collections(conn: &Connection, ids: Vec<i64>) -> Result<usize, AppError> {
+    if ids.is_empty() {
+        return Ok(0);
+    }
+
+    let tx = conn.unchecked_transaction()?;
+    let mut removed = 0usize;
+    for id in ids {
+        removed += tx.execute("DELETE FROM collection WHERE id = ?1", [id])?;
+    }
+    cleanup_orphan_collection_tags(&tx)?;
+    tx.commit()?;
+    Ok(removed)
+}
+
+#[tauri::command]
+pub fn collection_update_tags(
+    db: State<'_, Db>,
+    id: i64,
+    tags: Vec<String>,
+) -> Result<Vec<CollectionTagRef>, AppError> {
+    with_conn(&db, |conn| update_collection_tags(conn, id, tags))
+}
+
+#[tauri::command]
+pub fn collection_delete(db: State<'_, Db>, ids: Vec<i64>) -> Result<usize, AppError> {
+    with_conn(&db, |conn| delete_collections(conn, ids))
 }
 
 fn media_relative_paths(
@@ -1277,6 +1635,351 @@ mod tests {
 
     fn digest(bytes: &[u8]) -> String {
         format!("{:016x}", xxh3_64(bytes))
+    }
+
+    /// 内存库 + 一条素材 + 一条字幕（两句），用于收藏相关用例。
+    fn collection_db() -> Connection {
+        let conn = Connection::open_in_memory().unwrap();
+        conn.pragma_update(None, "foreign_keys", "ON").unwrap();
+        db::migrate(&conn).unwrap();
+        conn.execute(
+            "INSERT INTO media (id, title, file_name, path, type, added_at) \
+             VALUES ('m1', '课程', 'lesson.mp4', 'media/a.mp4', 'video', 0)",
+            [],
+        )
+        .unwrap();
+        conn.execute(
+            "INSERT INTO subtitle (id, media_id, path, format) VALUES ('s1', 'm1', 'media/a.srt', 'srt')",
+            [],
+        )
+        .unwrap();
+        conn.execute(
+            "INSERT INTO cue (subtitle_id, \"index\", start_ms, end_ms, text) VALUES \
+             ('s1', 0, 0, 900, '第一句'), ('s1', 1, 900, 1800, '第二句')",
+            [],
+        )
+        .unwrap();
+        conn
+    }
+
+    #[test]
+    fn toggle_collection_adds_then_removes_and_cleans_orphan_tags() {
+        let conn = collection_db();
+
+        let first =
+            toggle_collection(&conn, "s1", 1, vec!["学习".into(), " 难点 ".into()]).unwrap();
+        assert!(first.collected);
+        assert!(first.id.is_some());
+
+        let stored: (i64, String) = conn
+            .query_row(
+                "SELECT cue_index, sentence_text FROM collection",
+                [],
+                |r| Ok((r.get(0)?, r.get(1)?)),
+            )
+            .unwrap();
+        assert_eq!(stored.0, 1);
+        assert_eq!(stored.1, "第二句", "文本应来自 cue 表而非前端");
+
+        let tags: Vec<String> = conn
+            .prepare("SELECT name FROM tag WHERE scope = 'collection' ORDER BY name")
+            .unwrap()
+            .query_map([], |r| r.get(0))
+            .unwrap()
+            .collect::<Result<_, _>>()
+            .unwrap();
+        assert_eq!(tags, vec!["学习".to_string(), "难点".to_string()]);
+
+        let second = toggle_collection(&conn, "s1", 1, Vec::new()).unwrap();
+        assert!(!second.collected);
+        let left: i64 = conn
+            .query_row("SELECT COUNT(*) FROM collection", [], |r| r.get(0))
+            .unwrap();
+        assert_eq!(left, 0);
+        let orphan: i64 = conn
+            .query_row(
+                "SELECT COUNT(*) FROM tag WHERE scope = 'collection'",
+                [],
+                |r| r.get(0),
+            )
+            .unwrap();
+        assert_eq!(orphan, 0, "没有引用的收藏标签应被清理");
+    }
+
+    #[test]
+    fn toggle_collection_rejects_unknown_cue() {
+        let conn = collection_db();
+        let error = toggle_collection(&conn, "s1", 99, Vec::new()).unwrap_err();
+        assert_eq!(error.code, "not_found");
+        assert_eq!(error.message, "句子不存在");
+    }
+
+    #[test]
+    fn toggle_collection_keeps_media_tag_of_same_name() {
+        let conn = collection_db();
+        conn.execute(
+            "INSERT INTO tag (id, name, scope, created_at) VALUES ('t-media', '难点', 'media', 1)",
+            [],
+        )
+        .unwrap();
+        conn.execute(
+            "INSERT INTO media_tag (media_id, tag_id) VALUES ('m1', 't-media')",
+            [],
+        )
+        .unwrap();
+
+        toggle_collection(&conn, "s1", 0, vec!["难点".into()]).unwrap();
+
+        let collection_tag: String = conn
+            .query_row(
+                "SELECT id FROM tag WHERE name = '难点' AND scope = 'collection'",
+                [],
+                |r| r.get(0),
+            )
+            .unwrap();
+        assert_ne!(collection_tag, "t-media", "同名标签不应复用素材标签行");
+
+        let media_links: i64 = conn
+            .query_row("SELECT COUNT(*) FROM media_tag WHERE tag_id = 't-media'", [], |r| {
+                r.get(0)
+            })
+            .unwrap();
+        assert_eq!(media_links, 1);
+    }
+
+    #[test]
+    fn collected_cue_indices_are_sorted() {
+        let conn = collection_db();
+        toggle_collection(&conn, "s1", 1, Vec::new()).unwrap();
+        toggle_collection(&conn, "s1", 0, Vec::new()).unwrap();
+
+        let indices = collected_cue_indices(&conn, "s1").unwrap();
+        assert_eq!(indices, vec![0, 1]);
+        assert!(collected_cue_indices(&conn, "s-unknown").unwrap().is_empty());
+    }
+
+    #[test]
+    fn collection_rejects_too_many_tags() {
+        let conn = collection_db();
+        let tags: Vec<String> = (0..6).map(|i| format!("标签{i}")).collect();
+        let error = toggle_collection(&conn, "s1", 0, tags).unwrap_err();
+        assert_eq!(error.message, "一条收藏最多 5 个标签");
+        let count: i64 = conn
+            .query_row("SELECT COUNT(*) FROM collection", [], |r| r.get(0))
+            .unwrap();
+        assert_eq!(count, 0, "标签非法时不应留下半条收藏");
+    }
+
+    /// 再加一条素材 + 字幕，用于来源筛选。
+    fn add_second_media(conn: &Connection) {
+        conn.execute(
+            "INSERT INTO media (id, title, file_name, path, type, added_at) \
+             VALUES ('m2', '播客', 'talk.mp3', 'media/b.mp3', 'audio', 0)",
+            [],
+        )
+        .unwrap();
+        conn.execute(
+            "INSERT INTO subtitle (id, media_id, path, format) VALUES ('s2', 'm2', 'media/b.srt', 'srt')",
+            [],
+        )
+        .unwrap();
+        conn.execute(
+            "INSERT INTO cue (subtitle_id, \"index\", start_ms, end_ms, text) VALUES ('s2', 0, 0, 500, '播客句')",
+            [],
+        )
+        .unwrap();
+    }
+
+    #[test]
+    #[ignore = "性能验收用，手动执行"]
+    fn perf_collection_list_1000_rows() {
+        let conn = collection_db();
+        let tx = conn.unchecked_transaction().unwrap();
+        for i in 0..1000 {
+            tx.execute(
+                "INSERT INTO collection \
+                 (media_id, subtitle_id, cue_index, start_ms, end_ms, sentence_text, created_at) \
+                 VALUES ('m1', 's1', ?1, 0, 100, '性能用例句子', ?1)",
+                [i],
+            )
+            .unwrap();
+            let id = tx.last_insert_rowid();
+            for name in ["高频", "难点"] {
+                let (tag_id, _) = ensure_tag(&tx, name, "collection").unwrap();
+                tx.execute(
+                    "INSERT OR IGNORE INTO collection_tag (collection_id, tag_id) VALUES (?1, ?2)",
+                    rusqlite::params![id, tag_id],
+                )
+                .unwrap();
+            }
+        }
+        tx.commit().unwrap();
+
+        let start = std::time::Instant::now();
+        let rows = list_collections(&conn, None, None).unwrap();
+        let elapsed = start.elapsed();
+        println!("collection_list 1000 行耗时 {:?}", elapsed);
+
+        assert_eq!(rows.len(), 1000);
+        assert_eq!(rows[0].tags.len(), 2);
+        assert!(elapsed.as_millis() < 100, "1000 条列表查询应远低于 100ms");
+    }
+
+    #[test]
+    fn update_collection_tags_replaces_and_cleans_orphans() {
+        let conn = collection_db();
+        let id = toggle_collection(&conn, "s1", 0, vec!["旧".into(), "保留".into()])
+            .unwrap()
+            .id
+            .unwrap();
+
+        let stored = update_collection_tags(&conn, id, vec!["新".into(), "保留".into()]).unwrap();
+        let names: Vec<&str> = stored.iter().map(|t| t.name.as_str()).collect();
+        assert_eq!(names, vec!["新", "保留"]);
+
+        let orphan: i64 = conn
+            .query_row(
+                "SELECT COUNT(*) FROM tag WHERE name = '旧' AND scope = 'collection'",
+                [],
+                |r| r.get(0),
+            )
+            .unwrap();
+        assert_eq!(orphan, 0, "换掉的旧标签应被清理");
+
+        let cleared = update_collection_tags(&conn, id, Vec::new()).unwrap();
+        assert!(cleared.is_empty());
+        let tags: i64 = conn
+            .query_row(
+                "SELECT COUNT(*) FROM tag WHERE scope = 'collection'",
+                [],
+                |r| r.get(0),
+            )
+            .unwrap();
+        assert_eq!(tags, 0);
+        assert_eq!(collection_total(&conn).unwrap(), 1, "清空标签不删收藏");
+    }
+
+    #[test]
+    fn update_collection_tags_rejects_missing_row() {
+        let conn = collection_db();
+        let error = update_collection_tags(&conn, 12345, Vec::new()).unwrap_err();
+        assert_eq!(error.code, "not_found");
+        assert_eq!(error.message, "该收藏已不存在");
+    }
+
+    #[test]
+    fn delete_collections_batch_then_idempotent() {
+        let conn = collection_db();
+        let a = toggle_collection(&conn, "s1", 0, vec!["甲".into()])
+            .unwrap()
+            .id
+            .unwrap();
+        let b = toggle_collection(&conn, "s1", 1, vec!["甲".into(), "乙".into()])
+            .unwrap()
+            .id
+            .unwrap();
+
+        assert_eq!(delete_collections(&conn, vec![a, b]).unwrap(), 2);
+        assert_eq!(collection_total(&conn).unwrap(), 0);
+        assert_eq!(
+            delete_collections(&conn, vec![a]).unwrap(),
+            0,
+            "重复删除不报错"
+        );
+
+        let tags: i64 = conn
+            .query_row(
+                "SELECT COUNT(*) FROM tag WHERE scope = 'collection'",
+                [],
+                |r| r.get(0),
+            )
+            .unwrap();
+        assert_eq!(tags, 0);
+        let links: i64 = conn
+            .query_row("SELECT COUNT(*) FROM collection_tag", [], |r| r.get(0))
+            .unwrap();
+        assert_eq!(links, 0, "关联行随收藏级联删除");
+    }
+
+    #[test]
+    fn delete_collections_with_empty_ids_is_noop() {
+        let conn = collection_db();
+        toggle_collection(&conn, "s1", 0, Vec::new()).unwrap();
+        assert_eq!(delete_collections(&conn, Vec::new()).unwrap(), 0);
+        assert_eq!(collection_total(&conn).unwrap(), 1);
+    }
+
+    #[test]
+    fn collection_list_orders_by_time_and_groups_tags() {
+        let conn = collection_db();
+        toggle_collection(&conn, "s1", 0, vec!["b".into(), "a".into()]).unwrap();
+        toggle_collection(&conn, "s1", 1, vec!["a".into()]).unwrap();
+
+        let rows = list_collections(&conn, None, None).unwrap();
+        assert_eq!(rows.len(), 2, "标签不能把行数放大");
+        assert_eq!(rows[0].cue_index, 1, "后收藏的排在前面");
+        assert_eq!(rows[0].media_file_name, "lesson.mp4");
+        assert_eq!(rows[0].tags.len(), 1);
+
+        let names: Vec<&str> = rows[1].tags.iter().map(|t| t.name.as_str()).collect();
+        assert_eq!(names, vec!["a", "b"], "标签按名称排序");
+    }
+
+    #[test]
+    fn collection_filters_by_source_and_tag() {
+        let conn = collection_db();
+        add_second_media(&conn);
+        toggle_collection(&conn, "s1", 0, vec!["重点".into()]).unwrap();
+        toggle_collection(&conn, "s2", 0, vec!["重点".into()]).unwrap();
+
+        let by_source = list_collections(&conn, Some("m2"), None).unwrap();
+        assert_eq!(by_source.len(), 1);
+        assert_eq!(by_source[0].media_id, "m2");
+
+        let tag_id: String = conn
+            .query_row(
+                "SELECT id FROM tag WHERE name = '重点' AND scope = 'collection'",
+                [],
+                |r| r.get(0),
+            )
+            .unwrap();
+        let by_tag = list_collections(&conn, None, Some(&tag_id)).unwrap();
+        assert_eq!(by_tag.len(), 2);
+
+        let combo = list_collections(&conn, Some("m2"), Some(&tag_id)).unwrap();
+        assert_eq!(combo.len(), 1);
+        assert_eq!(combo[0].media_id, "m2");
+
+        let none = list_collections(&conn, Some("m1"), None).unwrap();
+        assert_eq!(none.len(), 1);
+    }
+
+    #[test]
+    fn collection_sources_tags_and_count_stay_in_sync() {
+        let conn = collection_db();
+        add_second_media(&conn);
+        toggle_collection(&conn, "s1", 0, vec!["重点".into()]).unwrap();
+        toggle_collection(&conn, "s1", 1, vec!["重点".into(), "复习".into()]).unwrap();
+        toggle_collection(&conn, "s2", 0, Vec::new()).unwrap();
+
+        assert_eq!(collection_total(&conn).unwrap(), 3);
+
+        let sources = collection_source_list(&conn).unwrap();
+        assert_eq!(sources.len(), 2);
+        assert_eq!(sources[0].file_name, "lesson.mp4");
+        assert_eq!(sources[0].count, 2);
+        assert_eq!(sources[1].file_name, "talk.mp3");
+
+        let tags = collection_tag_counts(&conn).unwrap();
+        let names: Vec<(&str, i64)> = tags.iter().map(|t| (t.name.as_str(), t.count)).collect();
+        assert_eq!(names, vec![("复习", 1), ("重点", 2)]);
+
+        // 取消一条后，计数与标签统计同步变化。
+        toggle_collection(&conn, "s1", 1, Vec::new()).unwrap();
+        assert_eq!(collection_total(&conn).unwrap(), 2);
+        let tags = collection_tag_counts(&conn).unwrap();
+        assert_eq!(tags.len(), 1, "「复习」已无引用，应被清理");
+        assert_eq!(tags[0].count, 1);
     }
 
     #[test]
