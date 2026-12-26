@@ -2443,6 +2443,30 @@ h1 {
   font-variant-numeric: tabular-nums;
 }
 
+/* 文本型偏好（翻译网址模板）：占满剩余宽度，等宽字体便于看 URL。 */
+.set-text-input {
+  flex: 1;
+  min-width: 240px;
+  height: 34px;
+  padding: 0 11px;
+  border: 1px solid var(--line-soft);
+  border-radius: var(--radius-md);
+  background: var(--field-bg);
+  color: var(--text);
+  font-family: var(--font-mono, ui-monospace, SFMono-Regular, Consolas, monospace);
+  font-size: var(--font-sm);
+}
+
+.set-text-input::placeholder {
+  color: var(--muted);
+}
+
+.set-text-input:focus {
+  outline: none;
+  border-color: var(--accent);
+  box-shadow: 0 0 0 2px var(--accent-soft);
+}
+
 .path-chip {
   display: flex;
   gap: 8px;

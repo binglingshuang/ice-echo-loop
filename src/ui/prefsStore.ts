@@ -23,7 +23,8 @@ export type PrefKey =
   | "appearance.theme"
   | "library.filter"
   | "library.sort"
-  | "player.subtitle_width";
+  | "player.subtitle_width"
+  | "translate.url_template";
 
 interface PrefSpec {
   fallback: string;
@@ -59,6 +60,17 @@ const enumSpec = (fallback: string, values: string[]): PrefSpec => ({
   normalize: (raw) => (values.includes(raw) ? raw : null),
 });
 
+/**
+ * 文本型偏好（如翻译网址模板）：
+ * 只裁剪空白并限制长度，不在这里校验协议——用户敲到一半的半截网址
+ * 一旦被判定非法就会回退成默认值，输入框会自己清空。协议合法性在
+ * 真正要用它拼地址时判定（见 `lib/translate.ts`）。
+ */
+const textSpec = (max: number): PrefSpec => ({
+  fallback: "",
+  normalize: (raw) => raw.replace(/\s+/g, "").slice(0, max),
+});
+
 const SPEED_STEP = (value: number) => Math.round(value * 100) / 100;
 const HUNDRED_MS = (value: number) => Math.round(value / 100) * 100;
 const FIFTY_MS = (value: number) => Math.round(value / 50) * 50;
@@ -80,6 +92,7 @@ export const PREF_SPECS: Record<PrefKey, PrefSpec> = {
   "player.subtitle_width": numberSpec("360", 280, 560, (value) =>
     Math.round(value),
   ),
+  "translate.url_template": textSpec(600),
 };
 
 const PREF_KEYS = Object.keys(PREF_SPECS) as PrefKey[];

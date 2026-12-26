@@ -10,6 +10,7 @@ import {
   Captions,
   ExternalLink,
   FileWarning,
+  Languages,
   Maximize2,
   Minimize2,
   MoreHorizontal,
@@ -51,6 +52,12 @@ import { cleanupSafStaging, pickSinglePath } from "../api/saf";
 import { resolveMediaSrc } from "../lib/mediaSrc";
 import { COMPACT_QUERY, LANDSCAPE_QUERY, useMediaQuery } from "../lib/useMediaQuery";
 import { findCueIndexAt } from "../lib/subtitle";
+import {
+  buildTranslateUrl,
+  cleanCueText,
+  copyText,
+  openInBrowser,
+} from "../lib/translate";
 import {
   LOOP_HINT,
   LOOP_LABEL,
@@ -164,6 +171,8 @@ export function PlayerPage({ id, cue }: PlayerPageProps) {
   const [cuesLoading, setCuesLoading] = useState(false);
   const [subtitleBusy, setSubtitleBusy] = useState(false);
   const [activeCue, setActiveCue] = useState(-1);
+  /** 上一次「复制并翻译」的时间戳：1.5s 内连按不再开新标签页。 */
+  const lastTranslateRef = useRef(0);
   // 字幕整体偏移（D-29）：正数表示字幕延后出现，0.1s 步进，存偏好。
   const [offsetMs, setOffsetMs] = useState(
     () => Number(getPref("subtitle.offset_ms")) || 0,
@@ -213,6 +222,8 @@ export function PlayerPage({ id, cue }: PlayerPageProps) {
   const [loopMenuOpen, setLoopMenuOpen] = useState(false);
   // 窄屏（<960）：控制条只留主控，次要项收进「更多」弹层（M-05）
   const compact = useMediaQuery(COMPACT_QUERY);
+  /** 逐句翻译只在桌面端提供（Android 走系统分享更自然，本期不做）。 */
+  const android = isAndroid();
   // 手机横屏（M-06）：同一套 DOM 换成「左画面、右字幕」双栏，控制条仍走紧凑版
   const landscape = useMediaQuery(LANDSCAPE_QUERY);
   const [moreOpen, setMoreOpen] = useState(false);
@@ -1188,6 +1199,63 @@ export function PlayerPage({ id, cue }: PlayerPageProps) {
     }
   }
 
+  /**
+   * 复制当前句并打开翻译站点（桌面端，一个动作两件事）。
+   * 句子的定位规则和上下句跳转一致：按当前播放时间取所属句，句间空隙算上一句；
+   * 播放中先暂停——句子已经送到浏览器，音频不该在后台继续走。
+   */
+  async function translateCurrentCue() {
+    const element = videoRef.current;
+    const list = cuesRef.current;
+    if (list.length === 0) {
+      toast.info("这个素材还没有字幕句");
+      return;
+    }
+    const index = findCueIndexAt(
+      list,
+      Math.round((element?.currentTime ?? currentMs / 1000) * 1000),
+      offsetRef.current,
+    );
+    const cue = index >= 0 ? list[index] : undefined;
+    const text = cue ? cleanCueText(cue.text) : "";
+    if (!text) {
+      toast.info("当前时间点没有可复制的字幕句");
+      return;
+    }
+    const target = buildTranslateUrl(getPref("translate.url_template"), text);
+    if (!target) {
+      toast.error("先在「设置 · 翻译」里填一个 http(s) 网址模板");
+      return;
+    }
+    // 连按会开一堆标签页，1.5s 内只认第一下。
+    const now = Date.now();
+    if (now - lastTranslateRef.current < 1500) {
+      return;
+    }
+    lastTranslateRef.current = now;
+
+    if (element && !element.paused) {
+      element.pause();
+    }
+
+    const copied = await copyText(text);
+    try {
+      await openInBrowser(target.url);
+    } catch {
+      toast.error(
+        copied ? "打开浏览器失败，句子已复制" : "打开浏览器失败，也没能复制句子",
+      );
+      return;
+    }
+    if (!copied) {
+      toast.info("已在浏览器打开，但复制到剪贴板失败，请手动选中句子");
+    } else if (target.degraded) {
+      toast.success("已复制当前句，已打开翻译站点（这句没带进网址，需粘贴）");
+    } else {
+      toast.success("已复制当前句，已在浏览器打开翻译");
+    }
+  }
+
   /** 对标记为 `no` 的素材再试一次：清掉失败态并重新加载数据源。 */
   async function retryPlayback() {
     const media = rowRef.current;
@@ -1954,6 +2022,24 @@ export function PlayerPage({ id, cue }: PlayerPageProps) {
     </button>
   );
 
+  /** 复制当前句并打开翻译站点：只在桌面端出现。 */
+  const translateJsx = !android && (
+    <button
+      type="button"
+      className="console-icon"
+      title={
+        cuesReady
+          ? "复制当前句并打开翻译网站（可在设置里改网址）"
+          : "这个素材没有字幕句，无法复制"
+      }
+      aria-label="复制当前句并打开翻译网站"
+      disabled={!cuesReady}
+      onClick={() => void translateCurrentCue()}
+    >
+      <Languages size={15} />
+    </button>
+  );
+
   return (
     <div
       className={`player-page${resizing ? " is-resizing" : ""}${
@@ -2433,6 +2519,8 @@ export function PlayerPage({ id, cue }: PlayerPageProps) {
                     {captionSizeJsx}
                   </div>
 
+                  {translateJsx}
+
                   <button
                     type="button"
                     className="console-icon"
@@ -2517,6 +2605,21 @@ export function PlayerPage({ id, cue }: PlayerPageProps) {
                             <Captions size={15} />
                             {subtitle ? "替换字幕文件" : "加载字幕文件"}
                           </button>
+
+                          {!android && (
+                            <button
+                              type="button"
+                              className="more-item"
+                              disabled={!cuesReady}
+                              onClick={() => {
+                                setMoreOpen(false);
+                                void translateCurrentCue();
+                              }}
+                            >
+                              <Languages size={15} />
+                              复制当前句并翻译
+                            </button>
+                          )}
 
                           <button
                             type="button"

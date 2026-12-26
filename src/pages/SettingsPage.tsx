@@ -7,6 +7,7 @@ import {
   HardDrive,
   Info,
   Keyboard,
+  Languages,
   Palette,
   Play,
   RotateCcw,
@@ -16,6 +17,11 @@ import {
 import { fsApi, mediaApi, type StorageInfo } from "../api";
 import { SPEED_PRESETS, clampSpeed, formatSpeed } from "../lib/loop";
 import { isAndroid } from "../lib/platform";
+import {
+  buildTranslateUrl,
+  isUsableTemplate,
+  openInBrowser,
+} from "../lib/translate";
 import { COMPACT_QUERY, useMediaQuery } from "../lib/useMediaQuery";
 import { useImportStore } from "../ui/importStore";
 import { Button } from "../ui/Button";
@@ -39,19 +45,24 @@ function formatBuildTime(iso: string): string {
 type SectionId =
   | "playback"
   | "subtitle"
+  | "translate"
   | "appearance"
   | "storage"
   | "shortcuts"
   | "about";
 
-const SECTIONS: { id: SectionId; label: string; icon: typeof Play }[] = [
-  { id: "playback", label: "播放", icon: Play },
-  { id: "subtitle", label: "字幕", icon: Captions },
-  { id: "appearance", label: "外观", icon: Palette },
-  { id: "storage", label: "存储与隐私", icon: HardDrive },
-  { id: "shortcuts", label: "快捷键", icon: Keyboard },
-  { id: "about", label: "关于", icon: Info },
-];
+/** 翻译只在桌面端提供，Android 不显示这一组。 */
+const SECTIONS: { id: SectionId; label: string; icon: typeof Play }[] = (
+  [
+    { id: "playback", label: "播放", icon: Play },
+    { id: "subtitle", label: "字幕", icon: Captions },
+    { id: "translate", label: "翻译", icon: Languages },
+    { id: "appearance", label: "外观", icon: Palette },
+    { id: "storage", label: "存储与隐私", icon: HardDrive },
+    { id: "shortcuts", label: "快捷键", icon: Keyboard },
+    { id: "about", label: "关于", icon: Info },
+  ] satisfies { id: SectionId; label: string; icon: typeof Play }[]
+).filter((section) => section.id !== "translate" || !isAndroid());
 
 const SPEED_OPTIONS = SPEED_PRESETS.map((value) => ({
   value: String(value),
@@ -74,6 +85,24 @@ const FONT_OPTIONS = [
   { value: "small", label: "小" },
   { value: "medium", label: "中" },
   { value: "large", label: "大" },
+];
+
+/** 翻译网址预设：只负责把常见站点的地址填进输入框，语言方向可在框里改。 */
+const TRANSLATE_PRESETS = [
+  { value: "", label: "选择预设…" },
+  {
+    value: "https://www.deepl.com/translator#en/zh/{text}",
+    label: "DeepL（英 → 中）",
+  },
+  {
+    value:
+      "https://translate.google.com/?sl=en&tl=zh-CN&op=translate&text={text}",
+    label: "Google 翻译（英 → 中）",
+  },
+  {
+    value: "https://fanyi.youdao.com/result?word={text}&lang=en",
+    label: "有道翻译（英 → 中）",
+  },
 ];
 
 const SHORTCUTS: { action: string; keys: string[] }[] = [
@@ -163,6 +192,7 @@ export function SettingsPage() {
   const collapseOnTap = usePref("subtitle.drawer_collapse_on_tap") !== "false";
   const theme = usePref("appearance.theme");
   const fontSize = usePref("subtitle.font_size");
+  const translateUrl = usePref("translate.url_template");
 
   const [active, setActive] = useState<SectionId>("playback");
   const panelsRef = useRef<HTMLDivElement>(null);
@@ -520,6 +550,70 @@ export function SettingsPage() {
                   )
                 }
               />
+            </Row>
+          </Panel>
+          )}
+
+          {/* ===== 翻译 ===== */}
+          {!isAndroid() && showPanel("translate") && (
+          <Panel
+            id="translate"
+            title="翻译"
+            desc="暂停后复制当前句，直接在浏览器里查翻译"
+            icon={Languages}
+            registerRef={registerSection}
+          >
+            <Row
+              name="翻译网址"
+              desc={`播放页点「翻译」时会先复制当前句，再用这个地址打开浏览器；{text} 会替换成句子，语言方向也写在这里。留空则不启用。`}
+              grow
+            >
+              <input
+                className="set-text-input"
+                type="url"
+                value={translateUrl}
+                spellCheck={false}
+                autoComplete="off"
+                placeholder="https://www.deepl.com/translator#en/zh/{text}"
+                aria-label="翻译网址模板"
+                onChange={(event) =>
+                  setPref("translate.url_template", event.currentTarget.value)
+                }
+              />
+            </Row>
+
+            <Row
+              name="常用站点"
+              desc={`选一个填进上面的框，再把语言方向改成你要的；网址上限 600 字符，拼出来太长时只开站点首页、句子留在剪贴板里。`}
+            >
+              <Select
+                value=""
+                options={TRANSLATE_PRESETS}
+                ariaLabel="翻译站点预设"
+                onChange={(value) => {
+                  if (value) {
+                    setPref("translate.url_template", value);
+                  }
+                }}
+              />
+              <Button
+                disabled={!isUsableTemplate(translateUrl)}
+                onClick={() => {
+                  const target = buildTranslateUrl(
+                    translateUrl,
+                    "This is a sample sentence from EchoLoop.",
+                  );
+                  if (!target) {
+                    toast.error("网址需要以 http:// 或 https:// 开头");
+                    return;
+                  }
+                  void openInBrowser(target.url).catch(() =>
+                    toast.error("没能打开浏览器，请检查默认浏览器设置"),
+                  );
+                }}
+              >
+                试一次
+              </Button>
             </Row>
           </Panel>
           )}
