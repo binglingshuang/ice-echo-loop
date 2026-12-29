@@ -1,6 +1,6 @@
 # EchoLoop
 
-EchoLoop 是一款本地优先的**外语精听练习播放器**，基于 Tauri 2 + React 19 构建，支持 Windows 桌面端与 Android 移动端。
+EchoLoop 是一款本地优先的**外语精听练习播放器**，基于 Tauri 2 + React 19 构建，仅支持 Windows 桌面端。
 
 它的核心思路很简单：把「一段音视频 + 一份字幕」变成一个可以反复听的练习单元。听不懂就点那一句循环，太快就降到 0.75× 再听一遍，想从中间任何一句开始就直接点那一句。
 
@@ -25,18 +25,16 @@ EchoLoop 是一款本地优先的**外语精听练习播放器**，基于 Tauri 
 - 列表、搜索、按类型筛选、重命名、移除记录、副本移入回收站
 - 副本缺失时降级为「文件缺失」状态，不会崩溃，提供「重新导入」入口
 
-**跨端适配**
+**界面布局**
 
-- 桌面端宽屏：左画面 + 右字幕双栏，分隔条可拖动
-- 手机竖屏：上方画面 + 下方字幕抽屉（把手可上滑展开至 90%）
-- 手机横屏 / 平板：自动切回「左画面 + 右字幕」双栏，旋屏不重建播放器、进度原地保留
-- 触控优化：控件 44px、点画面显隐控制条、沉浸全屏（锁横屏）、返回键逐层退出
+- 宽屏：左画面 + 右字幕双栏，分隔条可拖动
+- 窗口缩小时界面自动收窄，最小支持 960×640
 
 **隐私与存储**
 
 - 素材库、字幕绑定、播放进度、偏好全部存于本地 SQLite，零云端依赖
 - 数据目录可切换到其他磁盘（切换即清空重来，不做迁移）
-- 各设备素材库互相独立，不提供账号与同步
+- 数据保存在本机，不提供账号与同步
 
 ## 技术栈
 
@@ -46,7 +44,6 @@ EchoLoop 是一款本地优先的**外语精听练习播放器**，基于 Tauri 
 | 桌面框架 | Tauri 2（`protocol-asset` 特性，作用域 `$APPDATA/media/**`） |
 | 后端 | Rust（edition 2024 / toolchain 1.92.0）、rusqlite 0.43（bundled） |
 | 媒体与文件 | encoding_rs + chardetng（字幕编码）、xxhash-rust（导入去重）、uuid、fs2、trash |
-| 移动端 | Tauri Android（minSdk 26 / targetSdk 37，arm64-v8a） |
 
 > Rust 侧锁定 `tauri-plugin-dialog 2.8.4` / `tauri-plugin-fs 2.7.1`，因为 2.9 / 2.8 要求 rustc 1.94。
 
@@ -55,11 +52,11 @@ EchoLoop 是一款本地优先的**外语精听练习播放器**，基于 Tauri 
 ```
 ice-echo-loop/
 ├── src/                     # 前端
-│   ├── App.tsx              # 应用外壳、路由与全局返回栈
+│   ├── App.tsx              # 应用外壳与路由
 │   ├── pages/               # LibraryPage / PlayerPage / SettingsPage
 │   ├── components/          # 播放器控制、字幕面板、导入进度等
 │   ├── api/                 # Tauri 命令封装（media / subtitle / fs / prefs / import）
-│   ├── lib/                 # 循环、字幕解析、平台与可播放性判断
+│   ├── lib/                 # 循环、字幕解析与可播放性判断
 │   ├── ui/                  # 通用控件与 Zustand store
 │   └── styles/              # tokens.css / app.css / controls.css
 ├── src-tauri/
@@ -69,7 +66,6 @@ ice-echo-loop/
 │   │   ├── subtitle.rs      # 字幕解析与编码识别
 │   │   ├── db.rs            # SQLite 结构与迁移
 │   │   └── window_state.rs  # 窗口尺寸与位置记忆
-│   ├── gen/android/         # Android 工程（含 MainActivity 原生交互）
 │   ├── capabilities/        # 权限配置
 │   └── tauri.conf.json      # 打包与应用配置
 ├── docs/                    # 软件说明书、技术栈、任务清单、开发进度、UI Mock
@@ -82,9 +78,8 @@ ice-echo-loop/
 - Node.js 20+ 与 **pnpm**（仓库使用 `pnpm-lock.yaml`）
 - Rust 1.92.0（edition 2024），Windows 需 MSVC 工具链
 - Windows：WebView2 Runtime（Windows 10/11 一般已内置）
-- Android 构建额外需要：Android SDK、NDK、JDK 17，并设置 `JAVA_HOME` / `ANDROID_HOME`
 
-交付平台为 **Windows 10+** 与 **Android 8+（API 26）**；macOS / iOS 不在 v0.1 范围内，代码不引入 Apple 平台依赖。
+仅支持 **Windows 10+** 桌面端；macOS 与 iOS 不在支持范围内，代码不引入 Apple 平台依赖。
 
 ## 快速开始
 
@@ -95,14 +90,8 @@ pnpm install
 # 纯前端调试（浏览器打开 http://localhost:1420，Tauri 命令不可用）
 pnpm dev
 
-# 桌面端开发（推荐）
+# 桌面端开发
 pnpm tauri dev
-```
-
-Android 真机调试需要先初始化工程（仓库中 `src-tauri/gen/android` 已存在）：
-
-```bash
-pnpm tauri android dev
 ```
 
 ## 构建与打包
@@ -114,16 +103,13 @@ pnpm build
 # Windows 安装包（NSIS，安装到当前用户）
 pnpm tauri build
 # 产物：src-tauri/target/release/bundle/nsis/EchoLoop_0.1.0_x64-setup.exe
-
-# Android APK（arm64）
-pnpm tauri android build --apk --target aarch64
 ```
 
 发布构建已开启 `lto`、`opt-level = 3`、`strip` 与 `panic = "abort"`，产物体积较小。
 
 ## 数据存储
 
-运行时数据位于应用数据目录（Windows 为 `%APPDATA%\com.bingl.echo-loop\`，Android 为应用私有目录）：
+运行时数据位于应用数据目录（Windows 为 `%APPDATA%\com.bingl.echo-loop\`）：
 
 ```
 echoloop.db     # 素材、字幕、句子、偏好
@@ -139,7 +125,7 @@ location.json   # 切换数据目录后留下的指针文件
 | 脚本 | 用途 |
 | --- | --- |
 | `scripts/make-big-subtitle.py` | 生成 10 万句字幕，用于列表滚动性能验证 |
-| `scripts/make-icon.ps1` / `make-android-icons.ps1` | 从源图生成各尺寸应用图标 |
+| `scripts/make-icon.ps1` | 从源图生成各尺寸应用图标 |
 | `scripts/probe-window.ps1` | 探测窗口句柄与尺寸 |
 | `scripts/set-window-state.py` | 写入窗口状态，复现记忆位置问题 |
 

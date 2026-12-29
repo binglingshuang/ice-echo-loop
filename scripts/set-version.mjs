@@ -1,6 +1,6 @@
 // 改版本号只用一条命令：pnpm version:set 0.2.0
 // 唯一来源是 package.json；本脚本把它同步到 src-tauri/Cargo.toml。
-// tauri.conf.json 的 version 直接指向 ../package.json，安装包、APK、前端显示都跟着走。
+// tauri.conf.json 的 version 直接指向 ../package.json，安装包与前端显示都跟着走。
 import { readFileSync, writeFileSync } from "node:fs";
 import { dirname, resolve } from "node:path";
 import { fileURLToPath } from "node:url";

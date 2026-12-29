@@ -1,5 +1,4 @@
 import { useEffect, useMemo, useRef, useState } from "react";
-import type { PointerEvent as ReactPointerEvent, Ref } from "react";
 import { useVirtualizer } from "@tanstack/react-virtual";
 import { ArrowDownToLine, Captions, FilePlus2, Star } from "lucide-react";
 import type { CueRow, SubtitleRow } from "../api/types";
@@ -27,12 +26,6 @@ interface SubtitlePanelProps {
   collectedCues: Set<number>;
   /** 点星：未收藏开收藏气泡、已收藏开编辑气泡，锚点用于定位气泡。 */
   onCollectCue: (cue: CueRow, anchor: HTMLElement) => void;
-  /** 抽屉模式（手机竖屏）：给 aside 挂 ref、顶部把手与展开开关。为空时是普通侧栏。 */
-  rootRef?: Ref<HTMLElement>;
-  drawer?: {
-    open: boolean;
-    onToggle: () => void;
-  };
 }
 
 const ENCODING_OPTIONS = [
@@ -45,11 +38,6 @@ const ENCODING_OPTIONS = [
 const FOLLOW_PAUSE_MS = 3000;
 /** 程序化滚动后忽略滚动事件的窗口，避免自己把自己判成「用户滚动」。 */
 const PROGRAMMATIC_GRACE_MS = 400;
-/**
- * 点击句子的位移容差（M-09）：手指按下到抬起走过 8px 以上就当成滚动，
- * 不触发跳句；桌面端鼠标点击同理，比 `click` 更不容易把拖动误判成点击。
- */
-const TAP_SLOP_PX = 8;
 
 export function SubtitlePanel({
   subtitle,
@@ -66,19 +54,10 @@ export function SubtitlePanel({
   onSeekCue,
   collectedCues,
   onCollectCue,
-  rootRef,
-  drawer,
 }: SubtitlePanelProps) {
   const scrollRef = useRef<HTMLDivElement>(null);
   const [followPaused, setFollowPaused] = useState(false);
   const followPausedRef = useRef(false);
-  /** 一次手指 / 鼠标按压的起点，用来区分「点」与「滚动」（M-09）。 */
-  const tapRef = useRef<{
-    pointerId: number;
-    x: number;
-    y: number;
-    moved: boolean;
-  } | null>(null);
   const activeIndexRef = useRef(activeIndex);
   const resumeTimerRef = useRef<number | null>(null);
   const lastProgrammaticRef = useRef(0);
@@ -161,7 +140,7 @@ export function SubtitlePanel({
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [cues]);
 
-  // 旋屏（竖屏上下结构 ↔ 横屏双栏）或拖窗口会改列宽，句子换行后行高随之变化：
+  // 拖动分隔条改变列宽时，句子换行后行高随之变化：
   // 宽度一变就按新宽度重测，滚动位置沿用浏览器保留的 scrollTop，不跳回顶部。
   const listReady = !loading && subtitle != null && cues.length > 0;
   const lastWidthRef = useRef(0);
@@ -185,8 +164,6 @@ export function SubtitlePanel({
   useEffect(() => clearResumeTimer, []);
 
   function handleScroll() {
-    // 列表一开始滚动就作废这一次按压，避免「按住滑动、松手落在某句上」被当成点击。
-    tapRef.current = null;
     if (!autoFollow || cues.length === 0) {
       return;
     }
@@ -196,89 +173,10 @@ export function SubtitlePanel({
     pauseFollow();
   }
 
-  // ---- 点句跳转（M-09）：不区分 tap / double-tap，连点以最后一次为准 ----
-
-  function handleCuePointerDown(event: ReactPointerEvent<HTMLDivElement>) {
-    if (!event.isPrimary) {
-      return;
-    }
-    // 鼠标只认左键；触摸与手写笔不分按键。
-    if (event.pointerType === "mouse" && event.button !== 0) {
-      return;
-    }
-    tapRef.current = {
-      pointerId: event.pointerId,
-      x: event.clientX,
-      y: event.clientY,
-      moved: false,
-    };
-  }
-
-  function handleCuePointerMove(event: ReactPointerEvent<HTMLDivElement>) {
-    const tap = tapRef.current;
-    if (!tap || tap.pointerId !== event.pointerId) {
-      return;
-    }
-    if (
-      Math.abs(event.clientX - tap.x) > TAP_SLOP_PX ||
-      Math.abs(event.clientY - tap.y) > TAP_SLOP_PX
-    ) {
-      tap.moved = true;
-    }
-  }
-
-  function handleCuePointerUp(
-    event: ReactPointerEvent<HTMLDivElement>,
-    cue: CueRow,
-  ) {
-    const tap = tapRef.current;
-    tapRef.current = null;
-    if (!tap || tap.pointerId !== event.pointerId || tap.moved) {
-      return;
-    }
-    // 兜底再判一次：有的设备只发 pointercancel 之外的单次 move，阈值双保险。
-    if (
-      Math.hypot(event.clientX - tap.x, event.clientY - tap.y) > TAP_SLOP_PX
-    ) {
-      return;
-    }
-    onSeekCue(cue);
-  }
-
-  function handleCuePointerCancel() {
-    tapRef.current = null;
-  }
-
   const encodingValue = subtitle?.encoding ?? "auto";
 
   return (
-    <aside
-      ref={rootRef}
-      className={`subtitle-panel${drawer?.open ? " is-expanded" : ""}`}
-    >
-      {drawer && (
-        <div
-          className="drawer-grip"
-          role="button"
-          tabIndex={0}
-          aria-label={drawer.open ? "收起字幕设置" : "展开字幕设置"}
-          aria-expanded={drawer.open}
-          onClick={drawer.onToggle}
-          onKeyDown={(event) => {
-            // 空格留给播放页的全局「播放 / 暂停」，这里只认 Enter。
-            if (event.key === "Enter") {
-              event.preventDefault();
-              drawer.onToggle();
-            }
-          }}
-        >
-          <span className="drawer-grip-bar" aria-hidden="true" />
-          <span className="drawer-grip-hint">
-            {drawer.open ? "点此收起设置" : "点此展开设置"}
-          </span>
-        </div>
-      )}
-
+    <aside className="subtitle-panel">
       <div className="panel-head">
         <span className="panel-title">字幕时间轴</span>
         <span className="panel-count">
@@ -405,10 +303,7 @@ export function SubtitlePanel({
                     style={{ transform: `translateY(${virtualRow.start}px)` }}
                     role="button"
                     tabIndex={0}
-                    onPointerDown={handleCuePointerDown}
-                    onPointerMove={handleCuePointerMove}
-                    onPointerUp={(event) => handleCuePointerUp(event, cue)}
-                    onPointerCancel={handleCuePointerCancel}
+                    onClick={() => onSeekCue(cue)}
                     onKeyDown={(event) => {
                       // 空格是全局播放 / 暂停，句子跳转只认 Enter。
                       if (event.key === "Enter") {
@@ -445,9 +340,7 @@ export function SubtitlePanel({
                           ? "已收藏 · 点击编辑标签"
                           : "收藏这句"
                       }
-                      // 星标不能触发「点句跳转」，按下、抬起、点击都要拦。
-                      onPointerDown={(event) => event.stopPropagation()}
-                      onPointerUp={(event) => event.stopPropagation()}
+                      // 星标不能触发「点句跳转」。
                       onClick={(event) => {
                         event.stopPropagation();
                         onCollectCue(cue, event.currentTarget);

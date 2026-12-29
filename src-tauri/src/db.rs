@@ -403,14 +403,6 @@ pub fn init(app: &AppHandle) -> Result<Db, Box<dyn std::error::Error>> {
     let cache_dir = root.join("cache");
     fs::create_dir_all(&cache_dir)?;
 
-    // 上次异常退出（进程被杀、系统清理）可能留下 SAF 暂存副本，启动时统一清掉。
-    let staging = cache_dir.join("saf-import");
-    if staging.exists() {
-        if let Err(error) = fs::remove_dir_all(&staging) {
-            eprintln!("[staging] 清理上次导入残留失败：{error}");
-        }
-    }
-
     let conn = open(&root.join("echoloop.db"))?;
 
     // 路径自愈：换数据目录、从别的机器恢复备份、或老版本存过绝对路径时，
@@ -848,7 +840,7 @@ mod tests {
         let conn = memory_db();
         conn.execute(
             "INSERT INTO media (id, title, file_name, path, type, added_at) \
-             VALUES ('m1', 'abs', 'a.mp4', '/data/user/0/com.bingl.echo_loop/files/media/a.mp4', 'video', 0)",
+             VALUES ('m1', 'abs', 'a.mp4', '/opt/echoloop/media/a.mp4', 'video', 0)",
             [],
         )
         .unwrap();
@@ -865,7 +857,7 @@ mod tests {
         )
         .unwrap();
 
-        let root = PathBuf::from("/data/user/0/com.bingl.echo_loop/files");
+        let root = PathBuf::from("/opt/echoloop");
         let changed = heal_paths(&conn, &root).unwrap();
         assert_eq!(changed, 2, "只应改写绝对路径与反斜杠路径");
 

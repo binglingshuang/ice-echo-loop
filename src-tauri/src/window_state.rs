@@ -166,7 +166,6 @@ pub fn apply(window: &WebviewWindow, geometry: Geometry) -> tauri::Result<Geomet
         fallback
     };
 
-    #[cfg(not(target_os = "android"))]
     if geometry.maximized {
         window.maximize()?;
     }

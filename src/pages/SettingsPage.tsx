@@ -16,13 +16,11 @@ import {
 } from "lucide-react";
 import { fsApi, mediaApi, type StorageInfo } from "../api";
 import { SPEED_PRESETS, clampSpeed, formatSpeed } from "../lib/loop";
-import { isAndroid } from "../lib/platform";
 import {
   buildTranslateUrl,
   isUsableTemplate,
   openInBrowser,
 } from "../lib/translate";
-import { COMPACT_QUERY, useMediaQuery } from "../lib/useMediaQuery";
 import { useImportStore } from "../ui/importStore";
 import { Button } from "../ui/Button";
 import { ConfirmDialog } from "../ui/ConfirmDialog";
@@ -51,18 +49,15 @@ type SectionId =
   | "shortcuts"
   | "about";
 
-/** 翻译只在桌面端提供，Android 不显示这一组。 */
-const SECTIONS: { id: SectionId; label: string; icon: typeof Play }[] = (
-  [
-    { id: "playback", label: "播放", icon: Play },
-    { id: "subtitle", label: "字幕", icon: Captions },
-    { id: "translate", label: "翻译", icon: Languages },
-    { id: "appearance", label: "外观", icon: Palette },
-    { id: "storage", label: "存储与隐私", icon: HardDrive },
-    { id: "shortcuts", label: "快捷键", icon: Keyboard },
-    { id: "about", label: "关于", icon: Info },
-  ] satisfies { id: SectionId; label: string; icon: typeof Play }[]
-).filter((section) => section.id !== "translate" || !isAndroid());
+const SECTIONS: { id: SectionId; label: string; icon: typeof Play }[] = [
+  { id: "playback", label: "播放", icon: Play },
+  { id: "subtitle", label: "字幕", icon: Captions },
+  { id: "translate", label: "翻译", icon: Languages },
+  { id: "appearance", label: "外观", icon: Palette },
+  { id: "storage", label: "存储与隐私", icon: HardDrive },
+  { id: "shortcuts", label: "快捷键", icon: Keyboard },
+  { id: "about", label: "关于", icon: Info },
+];
 
 const SPEED_OPTIONS = SPEED_PRESETS.map((value) => ({
   value: String(value),
@@ -189,7 +184,6 @@ export function SettingsPage() {
   const encoding = usePref("subtitle.encoding");
   const offset = Number(usePref("subtitle.offset_ms"));
   const autoFollow = usePref("subtitle.auto_follow") !== "false";
-  const collapseOnTap = usePref("subtitle.drawer_collapse_on_tap") !== "false";
   const theme = usePref("appearance.theme");
   const fontSize = usePref("subtitle.font_size");
   const translateUrl = usePref("translate.url_template");
@@ -197,8 +191,6 @@ export function SettingsPage() {
   const [active, setActive] = useState<SectionId>("playback");
   const panelsRef = useRef<HTMLDivElement>(null);
   const sectionRefs = useRef<Partial<Record<SectionId, HTMLElement | null>>>({});
-  // 手机（<960）：横向标签 + 单列，一次只显示一组，不再靠滚动定位（M-11）
-  const compact = useMediaQuery(COMPACT_QUERY);
 
   const [storage, setStorage] = useState<StorageInfo | null>(null);
   const [mediaCount, setMediaCount] = useState<number | null>(null);
@@ -236,10 +228,6 @@ export function SettingsPage() {
   }, []);
 
   function handleScroll() {
-    // 手机端一次只显示一组，滚动不再切换标签。
-    if (compact) {
-      return;
-    }
     const container = panelsRef.current;
     if (!container) {
       return;
@@ -259,11 +247,6 @@ export function SettingsPage() {
   }
 
   function goToSection(id: SectionId) {
-    // 手机端只显示一组：点标签直接换内容，不再滚动定位。
-    if (compact) {
-      setActive(id);
-      return;
-    }
     const node = sectionRefs.current[id];
     const container = panelsRef.current;
     if (!node || !container) {
@@ -289,7 +272,7 @@ export function SettingsPage() {
     }
   }
 
-  /** 清理全部已导入素材（M-11）：二次确认之后才走到这里。 */
+  /** 清理全部已导入素材：二次确认之后才走到这里。 */
   async function doClearMedia() {
     setBusy("media");
     try {
@@ -382,11 +365,9 @@ export function SettingsPage() {
   const mediaText = storage ? formatBytes(storage.mediaBytes) : "读取中…";
   const totalText = storage ? formatBytes(storage.totalBytes) : "读取中…";
   const hasMedia = (mediaCount ?? 0) > 0;
-  /** 手机端一次只渲染当前分组；桌面端六组连排、靠滚动定位。 */
-  const showPanel = (id: SectionId) => !compact || active === id;
 
   return (
-    <div className={`page settings-page${compact ? " is-compact" : ""}`}>
+    <div className="page settings-page">
       <div className="content-head">
         <div>
           <h1>偏好设置</h1>
@@ -397,10 +378,7 @@ export function SettingsPage() {
       </div>
 
       <div className="settings-body">
-        <nav
-          className={`anchor-nav${compact ? " is-tabs" : ""}`}
-          aria-label="设置分组"
-        >
+        <nav className="anchor-nav" aria-label="设置分组">
           {SECTIONS.map((section) => {
             const Icon = section.icon;
             return (
@@ -411,7 +389,7 @@ export function SettingsPage() {
                 aria-current={active === section.id ? "true" : undefined}
                 onClick={() => goToSection(section.id)}
               >
-                <Icon size={compact ? 16 : 14} />
+                <Icon size={14} />
                 <span>{section.label}</span>
               </button>
             );
@@ -420,7 +398,6 @@ export function SettingsPage() {
 
         <div className="panels" ref={panelsRef} onScroll={handleScroll}>
           {/* ===== 播放 ===== */}
-          {showPanel("playback") && (
           <Panel
             id="playback"
             title="播放"
@@ -471,10 +448,8 @@ export function SettingsPage() {
               />
             </Row>
           </Panel>
-          )}
 
           {/* ===== 字幕 ===== */}
-          {showPanel("subtitle") && (
           <Panel
             id="subtitle"
             title="字幕"
@@ -536,26 +511,9 @@ export function SettingsPage() {
               />
             </Row>
 
-            <Row
-              name="点句子后收起字幕抽屉"
-              desc="只在手机竖屏生效：字幕列表展开到 90% 时，点一句跳过去后自动收回 45%，方便看画面。"
-            >
-              <Switch
-                checked={collapseOnTap}
-                ariaLabel="点句子后收起字幕抽屉"
-                onChange={(checked) =>
-                  setPref(
-                    "subtitle.drawer_collapse_on_tap",
-                    checked ? "true" : "false",
-                  )
-                }
-              />
-            </Row>
-          </Panel>
-          )}
+            </Panel>
 
           {/* ===== 翻译 ===== */}
-          {!isAndroid() && showPanel("translate") && (
           <Panel
             id="translate"
             title="翻译"
@@ -616,10 +574,8 @@ export function SettingsPage() {
               </Button>
             </Row>
           </Panel>
-          )}
 
           {/* ===== 外观 ===== */}
-          {showPanel("appearance") && (
           <Panel
             id="appearance"
             title="外观"
@@ -651,10 +607,8 @@ export function SettingsPage() {
               />
             </Row>
           </Panel>
-          )}
 
           {/* ===== 存储与隐私 ===== */}
-          {showPanel("storage") && (
           <Panel
             id="storage"
             title="存储与隐私"
@@ -678,7 +632,7 @@ export function SettingsPage() {
 
             <Row
               name="缓存占用"
-              desc="导入暂存、封面缩略图等临时文件，清空后不影响素材与字幕绑定。"
+              desc="封面缩略图等临时文件，清空后不影响素材与字幕绑定。"
             >
               <span className="set-value">{cacheText}</span>
               <Button
@@ -692,11 +646,7 @@ export function SettingsPage() {
 
             <Row
               name="清理已导入素材"
-              desc={
-                isAndroid()
-                  ? `删除应用内全部素材与字幕副本（当前 ${mediaCount ?? 0} 个），素材库与播放记录一并清空；不会影响手机相册、下载目录里的原文件，需要时可重新导入。`
-                  : `删除应用内全部素材与字幕副本（当前 ${mediaCount ?? 0} 个），素材库与播放记录一并清空；不会影响你下载的原文件，需要时可重新导入。`
-              }
+              desc={`删除应用内全部素材与字幕副本（当前 ${mediaCount ?? 0} 个），素材库与播放记录一并清空；不会影响你下载的原文件，需要时可重新导入。`}
             >
               <Button
                 variant="danger"
@@ -710,11 +660,7 @@ export function SettingsPage() {
 
             <Row
               name="数据目录"
-              desc={
-                isAndroid()
-                  ? "数据存放在应用私有目录，其他应用无法读取；卸载应用会一并删除。"
-                  : "素材库、字幕绑定、播放进度与偏好均保存在此目录。"
-              }
+              desc="素材库、字幕绑定、播放进度与偏好均保存在此目录。"
             >
               <div className="path-chip" title={storage?.dataDir ?? ""}>
                 <FolderOpen size={13} />
@@ -727,40 +673,36 @@ export function SettingsPage() {
               >
                 复制路径
               </Button>
-              {!isAndroid() && (
+              <Button
+                icon={<FolderOpen size={14} />}
+                disabled={!storage}
+                onClick={() => void fsApi.openDataDir().catch(() => {})}
+              >
+                打开目录
+              </Button>
+            </Row>
+
+            <Row
+              name="切换数据目录"
+              desc="可把数据放到空间更大的盘。切换后从空数据重新开始：素材、字幕绑定、播放进度与偏好全部清零，应用自动重启。"
+            >
+              <Button
+                icon={<FolderOpen size={14} />}
+                disabled={!storage || busy === "datadir"}
+                onClick={() => void pickDataDir()}
+              >
+                更改目录
+              </Button>
+              {storage?.isCustomDir && (
                 <Button
-                  icon={<FolderOpen size={14} />}
-                  disabled={!storage}
-                  onClick={() => void fsApi.openDataDir().catch(() => {})}
+                  icon={<RotateCcw size={14} />}
+                  disabled={busy === "datadir"}
+                  onClick={() => setPendingDataDir(storage.defaultDataDir)}
                 >
-                  打开目录
+                  恢复默认
                 </Button>
               )}
             </Row>
-
-            {!isAndroid() && (
-              <Row
-                name="切换数据目录"
-                desc="可把数据放到空间更大的盘。切换后从空数据重新开始：素材、字幕绑定、播放进度与偏好全部清零，应用自动重启。"
-              >
-                <Button
-                  icon={<FolderOpen size={14} />}
-                  disabled={!storage || busy === "datadir"}
-                  onClick={() => void pickDataDir()}
-                >
-                  更改目录
-                </Button>
-                {storage?.isCustomDir && (
-                  <Button
-                    icon={<RotateCcw size={14} />}
-                    disabled={busy === "datadir"}
-                    onClick={() => setPendingDataDir(storage.defaultDataDir)}
-                  >
-                    恢复默认
-                  </Button>
-                )}
-              </Row>
-            )}
 
             <div className="set-notice">
               <ShieldCheck size={15} />
@@ -770,14 +712,12 @@ export function SettingsPage() {
               </span>
             </div>
           </Panel>
-          )}
 
           {/* ===== 快捷键 ===== */}
-          {showPanel("shortcuts") && (
           <Panel
             id="shortcuts"
             title="快捷键"
-            desc="仅桌面端生效，移动端无键盘操作"
+            desc="播放页键盘快捷键一览"
             icon={Keyboard}
             registerRef={registerSection}
           >
@@ -794,10 +734,8 @@ export function SettingsPage() {
               ))}
             </div>
           </Panel>
-          )}
 
           {/* ===== 关于 ===== */}
-          {showPanel("about") && (
           <Panel
             id="about"
             title="关于"
@@ -840,7 +778,6 @@ export function SettingsPage() {
               </Button>
             </div>
           </Panel>
-          )}
         </div>
       </div>
 
@@ -872,11 +809,7 @@ export function SettingsPage() {
         <ConfirmDialog
           open
           title="清理已导入素材？"
-          description={`会删除应用内 ${mediaCount ?? 0} 个素材与字幕副本（约 ${mediaText}），素材库、字幕绑定与播放记录一并清空。${
-            isAndroid()
-              ? "手机相册、下载目录里的原文件不会被删除"
-              : "你下载的原文件不会被删除"
-          }，需要时可以重新导入。`}
+          description={`会删除应用内 ${mediaCount ?? 0} 个素材与字幕副本（约 ${mediaText}），素材库、字幕绑定与播放记录一并清空。你下载的原文件不会被删除，需要时可以重新导入。`}
           confirmText="继续"
           tone="danger"
           onCancel={() => setConfirm(null)}

@@ -12,8 +12,6 @@ import {
   FileWarning,
   Languages,
   Maximize2,
-  Minimize2,
-  MoreHorizontal,
   Pause,
   Play,
   RotateCcw,
@@ -47,10 +45,7 @@ import { CollectBubble } from "../components/CollectBubble";
 import { SpeedControl } from "../components/SpeedControl";
 import { LoopControl } from "../components/LoopControl";
 import { useImportStore } from "../ui/importStore";
-import { isAndroid, onNativePause, pushBackHandler, setImmersive, setOrientation } from "../lib/platform";
-import { cleanupSafStaging, pickSinglePath } from "../api/saf";
 import { resolveMediaSrc } from "../lib/mediaSrc";
-import { COMPACT_QUERY, LANDSCAPE_QUERY, useMediaQuery } from "../lib/useMediaQuery";
 import { findCueIndexAt } from "../lib/subtitle";
 import {
   buildTranslateUrl,
@@ -220,26 +215,6 @@ export function PlayerPage({ id, cue }: PlayerPageProps) {
     parseLoopMode(getPref("playback.loop_mode")),
   );
   const [loopMenuOpen, setLoopMenuOpen] = useState(false);
-  // 窄屏（<960）：控制条只留主控，次要项收进「更多」弹层（M-05）
-  const compact = useMediaQuery(COMPACT_QUERY);
-  /** 逐句翻译只在桌面端提供（Android 走系统分享更自然，本期不做）。 */
-  const android = isAndroid();
-  // 手机横屏（M-06）：同一套 DOM 换成「左画面、右字幕」双栏，控制条仍走紧凑版
-  const landscape = useMediaQuery(LANDSCAPE_QUERY);
-  const [moreOpen, setMoreOpen] = useState(false);
-  // 手机竖屏的字幕抽屉（M-07）：画面贴在顶部、列表接在画面下沿，把手只切换设置区
-  const drawerMode = compact && !landscape;
-  const [drawerOpen, setDrawerOpen] = useState(false);
-  /** 视频真实画幅（宽 / 高）：让舞台按它算高度，不再靠黑边凑数。 */
-  const [videoRatio, setVideoRatio] = useState<number | null>(null);
-  /** 底部控制条高度：抽屉要从它上沿开始让位，列表也要留出这段内边距。 */
-  const [consoleH, setConsoleH] = useState(0);
-  const sheetRef = useRef<HTMLElement | null>(null);
-  const consoleRef = useRef<HTMLElement | null>(null);
-  const collapseDrawerOnTap =
-    usePref("subtitle.drawer_collapse_on_tap") !== "false";
-  // 全屏（M-08）：手机上走沉浸层，桌面交给浏览器全屏 API
-  const [fullscreen, setFullscreen] = useState(false);
   const [abA, setAbA] = useState<number | null>(null);
   const [abB, setAbB] = useState<number | null>(null);
   const [sentenceGapMs] = useState(() =>
@@ -299,107 +274,6 @@ export function PlayerPage({ id, cue }: PlayerPageProps) {
   }, [row?.id, row?.title, row?.type, setTitleMedia]);
 
   useEffect(() => () => setTitleMedia(null), [setTitleMedia]);
-
-  // 回到宽屏 / 换素材时收起「更多」弹层，避免它挂在已失效的锚点上。
-  useEffect(() => {
-    if (!compact) {
-      setMoreOpen(false);
-    }
-  }, [compact]);
-
-  useEffect(() => {
-    setMoreOpen(false);
-    // 换素材时先回到默认画幅，等新素材的元数据到了再按真实比例调整。
-    setVideoRatio(null);
-  }, [id]);
-
-  // 旋屏会把布局从上下结构翻成双栏（或翻回去），弹层收掉再重新打开，避免挂在旧位置。
-  useEffect(() => {
-    setMoreOpen(false);
-  }, [landscape]);
-
-  // 退出抽屉模式（旋屏成横屏双栏 / 窗口变宽）时收回设置区，免得回到桌面布局还带着展开态。
-  useEffect(() => {
-    if (!drawerMode) {
-      setDrawerOpen(false);
-    }
-  }, [drawerMode]);
-
-  // 全屏（M-08）：隐藏标题栏与系统栏、锁横屏；退出时恢复自动旋转。
-  useEffect(() => {
-    if (!fullscreen) {
-      return;
-    }
-    const root = document.documentElement;
-    root.classList.add("is-immersive");
-    setImmersive(true);
-    setOrientation("landscape");
-    return () => {
-      root.classList.remove("is-immersive");
-      setImmersive(false);
-      setOrientation("auto");
-    };
-  }, [fullscreen]);
-
-  // 系统返回键（M-10）：先关弹层 / 收抽屉 / 退全屏，都不适用时交回全局（回素材库）。
-  useEffect(
-    () =>
-      pushBackHandler(() => {
-        if (moreOpen) {
-          setMoreOpen(false);
-          return true;
-        }
-        if (loopMenuOpen) {
-          setLoopMenuOpen(false);
-          return true;
-        }
-        if (drawerMode && drawerOpen) {
-          setDrawerOpen(false);
-          return true;
-        }
-        if (fullscreen) {
-          void toggleFullscreen();
-          return true;
-        }
-        return false;
-      }, 10),
-    [moreOpen, loopMenuOpen, drawerMode, drawerOpen, fullscreen],
-  );
-
-  // 切后台 / 拔耳机 / 来电（M-10）：一律先暂停，不做后台音频播放；
-  // 回到前台只把控制条亮出来，由用户自己继续，不自动续播。
-  useEffect(() => {
-    const pauseNow = () => {
-      const element = videoRef.current;
-      if (element && !element.paused) {
-        element.pause();
-      }
-    };
-    const offNative = onNativePause(pauseNow);
-    const onVisibility = () => {
-      if (document.hidden) {
-        pauseNow();
-      }
-    };
-    document.addEventListener("visibilitychange", onVisibility);
-    return () => {
-      offNative();
-      document.removeEventListener("visibilitychange", onVisibility);
-    };
-  }, []);
-
-  // 底部控制条的实际高度：抽屉 bottom 与列表底部留白都按它算（字号 / 旋屏都会变）。
-  useEffect(() => {
-    const element = consoleRef.current;
-    if (!element) {
-      return;
-    }
-    const apply = () => setConsoleH(element.offsetHeight);
-    apply();
-    const observer = new ResizeObserver(apply);
-    observer.observe(element);
-    return () => observer.disconnect();
-  }, []);
 
   const waveBars = useMemo(
     () => buildWaveform(row?.title ?? row?.fileName ?? "", 56),
@@ -831,17 +705,15 @@ export function PlayerPage({ id, cue }: PlayerPageProps) {
     }
     let picked: string | null = null;
     try {
-      const chosen = isAndroid()
-        ? await pickSinglePath()
-        : await open({
-            multiple: false,
-            directory: false,
-            title: "选择字幕文件",
-            filters: [
-              { name: "字幕文件", extensions: ["srt", "vtt", "txt"] },
-              { name: "所有文件", extensions: ["*"] },
-            ],
-          });
+      const chosen = await open({
+          multiple: false,
+          directory: false,
+          title: "选择一个字幕文件",
+          filters: [
+            { name: "字幕文件", extensions: ["srt", "vtt", "txt"] },
+            { name: "所有文件", extensions: ["*"] },
+          ],
+        });
       picked = typeof chosen === "string" ? chosen : null;
     } catch {
       return;
@@ -867,9 +739,6 @@ export function PlayerPage({ id, cue }: PlayerPageProps) {
     } catch {
       // 错误提示已由 api 层统一弹出。
     } finally {
-      if (isAndroid()) {
-        cleanupSafStaging();
-      }
       setSubtitleBusy(false);
     }
   }
@@ -1059,16 +928,6 @@ export function PlayerPage({ id, cue }: PlayerPageProps) {
     }
   }
 
-  // ---- 字幕抽屉（M-07，只在手机竖屏） ----
-
-  /*
-   * 抽屉不再靠平移「收起一半」：手机上画面按真实画幅贴在顶部，
-   * 列表直接接在画面下沿铺到控制条，所以把手只负责展开 / 收起设置区。
-   */
-  function toggleDrawer() {
-    setDrawerOpen((value) => !value);
-  }
-
   /** 字幕整体偏移：0.1s 步进、限制 ±10s，写入偏好；高亮、画面字幕与跳转都按它对齐。 */
   function changeOffset(deltaMs: number) {
     const next = Math.max(
@@ -1135,12 +994,8 @@ export function PlayerPage({ id, cue }: PlayerPageProps) {
     seekToCue(list[index], { keepPlayState: true });
   }
 
-  /** 全屏（M-08）：手机上锁横屏 + 隐藏系统栏；桌面交给浏览器全屏 API。 */
+  /** 全屏：交给浏览器全屏 API。 */
   async function toggleFullscreen() {
-    if (compact) {
-      setFullscreen((value) => !value);
-      return;
-    }
     try {
       if (document.fullscreenElement) {
         await document.exitFullscreen();
@@ -1933,7 +1788,7 @@ export function PlayerPage({ id, cue }: PlayerPageProps) {
       : 0;
   const cuesReady = cues.length > 0;
 
-  // 控制条里可复用的片段：桌面直接铺在行里，窄屏收进「更多」弹层（M-05）。
+  // 控制条里可复用的片段。
   const abGroupJsx = (
     <div className="ab-group">
       <button
@@ -2022,8 +1877,8 @@ export function PlayerPage({ id, cue }: PlayerPageProps) {
     </button>
   );
 
-  /** 复制当前句并打开翻译站点：只在桌面端出现。 */
-  const translateJsx = !android && (
+  /** 复制当前句并打开翻译站点。 */
+  const translateJsx = (
     <button
       type="button"
       className="console-icon"
@@ -2044,16 +1899,8 @@ export function PlayerPage({ id, cue }: PlayerPageProps) {
     <div
       className={`player-page${resizing ? " is-resizing" : ""}${
         scrubMs !== null ? " is-scrubbing" : ""
-      }${landscape ? " is-landscape" : ""}${
-        fullscreen ? " is-fullscreen" : ""
       }`}
-      style={
-        {
-          "--panel-w": `${panelWidth}px`,
-          "--console-h": `${consoleH}px`,
-          "--video-ratio": videoRatio ?? 16 / 9,
-        } as CSSProperties
-      }
+      style={{ "--panel-w": `${panelWidth}px` } as CSSProperties}
     >
       <div className="player-main">
         <div className="player-left">
@@ -2137,10 +1984,6 @@ export function PlayerPage({ id, cue }: PlayerPageProps) {
                   if (Number.isFinite(seconds) && seconds > 0) {
                     setDurationMs(Math.round(seconds * 1000));
                   }
-                  // 记下真实画幅：手机竖屏的画面区按它定高，避免上下留出大片黑边。
-                  if (element.videoWidth > 0 && element.videoHeight > 0) {
-                    setVideoRatio(element.videoWidth / element.videoHeight);
-                  }
                   // 副本恢复后从丢失位置续播，不再走「按上次进度恢复」。
                   const resumeAt = resumeAtRef.current;
                   if (resumeAt != null) {
@@ -2217,16 +2060,6 @@ export function PlayerPage({ id, cue }: PlayerPageProps) {
                   }
                 }}
               />
-
-              {/* 窄屏：点画面播放 / 暂停（桌面走 video 自己的 onClick） */}
-              {compact && (
-                <button
-                  type="button"
-                  className="stage-tap"
-                  aria-label={playing ? "暂停" : "播放"}
-                  onClick={togglePlay}
-                />
-              )}
 
               {!src && !failed && !probeBlocked && !lost && (
                 <div className="stage-hint">正在打开副本…</div>
@@ -2371,7 +2204,7 @@ export function PlayerPage({ id, cue }: PlayerPageProps) {
             </div>
           </section>
 
-          <section className="console" ref={consoleRef}>
+          <section className="console">
             <div
               className="console-track"
               role="slider"
@@ -2417,7 +2250,7 @@ export function PlayerPage({ id, cue }: PlayerPageProps) {
               )}
             </div>
 
-            <div className={`console-row${compact ? " is-compact" : ""}`}>
+            <div className="console-row">
               <div className="console-transport">
                 <Tooltip
                   content={
@@ -2472,14 +2305,14 @@ export function PlayerPage({ id, cue }: PlayerPageProps) {
               </div>
 
               <span className="console-time">
-                {buffering && compact ? "缓冲中…" : formatTime(shownMs)}
+                {formatTime(shownMs)}
                 <span className="console-time-total">
                   {" / "}
                   {formatTime(durationMs)}
                 </span>
               </span>
 
-              {!compact && (abA != null || abB != null) && (
+              {(abA != null || abB != null) && (
                 <span className="ab-readout" aria-label="循环区间">
                   <span className="ab-readout-label">A-B</span>
                   <span className={`ab-chip${abA != null ? " is-set" : ""}`}>
@@ -2506,145 +2339,38 @@ export function PlayerPage({ id, cue }: PlayerPageProps) {
                 }}
               />
 
-              {!compact && (
-                <>
-                  {abGroupJsx}
+              {abGroupJsx}
 
-                  <SpeedControl speed={speed} onChange={setPlaybackSpeed} />
+              <SpeedControl speed={speed} onChange={setPlaybackSpeed} />
 
-                  {volumeJsx}
+              {volumeJsx}
 
-                  <div className="caption-ctl">
-                    {captionToggleJsx}
-                    {captionSizeJsx}
-                  </div>
+              <div className="caption-ctl">
+                {captionToggleJsx}
+                {captionSizeJsx}
+              </div>
 
-                  {translateJsx}
+              {translateJsx}
 
-                  <button
-                    type="button"
-                    className="console-icon"
-                    title={subtitle ? "替换字幕文件" : "加载字幕文件"}
-                    disabled={subtitleBusy || !row}
-                    onClick={() => void pickSubtitle()}
-                  >
-                    <Captions size={15} />
-                  </button>
+              <button
+                type="button"
+                className="console-icon"
+                title={subtitle ? "替换字幕文件" : "加载字幕文件"}
+                disabled={subtitleBusy || !row}
+                onClick={() => void pickSubtitle()}
+              >
+                <Captions size={15} />
+              </button>
 
-                  <button
-                    type="button"
-                    className="console-icon"
-                    title="全屏（F）"
-                    aria-label="全屏"
-                    onClick={() => void toggleFullscreen()}
-                  >
-                    <Maximize2 size={14} />
-                  </button>
-                </>
-              )}
-
-              {compact && (
-                <>
-                  <SpeedControl speed={speed} onChange={setPlaybackSpeed} />
-                  {captionToggleJsx}
-
-                  <div className="console-more">
-                    <button
-                      type="button"
-                      className={`console-icon${moreOpen ? " is-open" : ""}`}
-                      aria-label="更多控制"
-                      aria-haspopup="dialog"
-                      aria-expanded={moreOpen}
-                      onClick={() => setMoreOpen((value) => !value)}
-                    >
-                      <MoreHorizontal size={18} />
-                    </button>
-
-                    {moreOpen && (
-                      <>
-                        <div
-                          className="more-backdrop"
-                          onPointerDown={() => setMoreOpen(false)}
-                        />
-                        <div
-                          className="more-pop"
-                          role="dialog"
-                          aria-label="更多控制"
-                        >
-                          <div className="more-head">
-                            <span>更多控制</span>
-                            <span className="more-time">
-                              共 {formatTime(durationMs)}
-                            </span>
-                          </div>
-
-                          <div className="more-row">
-                            <span className="more-label">循环区间</span>
-                            {abGroupJsx}
-                          </div>
-
-                          <div className="more-row">
-                            <span className="more-label">音量</span>
-                            {volumeJsx}
-                          </div>
-
-                          <div className="more-row">
-                            <span className="more-label">画面字幕字号</span>
-                            {captionSizeJsx}
-                          </div>
-
-                          <button
-                            type="button"
-                            className="more-item"
-                            disabled={subtitleBusy || !row}
-                            onClick={() => {
-                              setMoreOpen(false);
-                              void pickSubtitle();
-                            }}
-                          >
-                            <Captions size={15} />
-                            {subtitle ? "替换字幕文件" : "加载字幕文件"}
-                          </button>
-
-                          {!android && (
-                            <button
-                              type="button"
-                              className="more-item"
-                              disabled={!cuesReady}
-                              onClick={() => {
-                                setMoreOpen(false);
-                                void translateCurrentCue();
-                              }}
-                            >
-                              <Languages size={15} />
-                              复制当前句并翻译
-                            </button>
-                          )}
-
-                          <button
-                            type="button"
-                            className="more-item"
-                            onClick={() => {
-                              setMoreOpen(false);
-                              void toggleFullscreen();
-                            }}
-                          >
-                            {fullscreen ? (
-                              <Minimize2 size={15} />
-                            ) : (
-                              <Maximize2 size={15} />
-                            )}
-                            {fullscreen ? "退出全屏" : "全屏"}
-                            <span className="more-soon">
-                              {fullscreen ? "横屏" : ""}
-                            </span>
-                          </button>
-                        </div>
-                      </>
-                    )}
-                  </div>
-                </>
-              )}
+              <button
+                type="button"
+                className="console-icon"
+                title="全屏（F）"
+                aria-label="全屏"
+                onClick={() => void toggleFullscreen()}
+              >
+                <Maximize2 size={14} />
+              </button>
             </div>
           </section>
         </div>
@@ -2674,26 +2400,11 @@ export function PlayerPage({ id, cue }: PlayerPageProps) {
           onOffsetReset={resetOffset}
           onLoadSubtitle={() => void pickSubtitle()}
           onEncodingChange={(value) => void changeEncoding(value)}
-          onSeekCue={(cue) => {
-            seekToCue(cue);
-            // 展开状态下点句子：跳过去的同时按偏好收起设置区，把列表还回来。
-            if (drawerMode && drawerOpen && collapseDrawerOnTap) {
-              setDrawerOpen(false);
-            }
-          }}
+          onSeekCue={(cue) => seekToCue(cue)}
           collectedCues={collectedCues}
           onCollectCue={(targetCue, anchor) => {
             void handleCollectCue(targetCue, anchor);
           }}
-          rootRef={drawerMode ? sheetRef : undefined}
-          drawer={
-            drawerMode
-              ? {
-                  open: drawerOpen,
-                  onToggle: toggleDrawer,
-                }
-              : undefined
-          }
         />
 
         {collectBubble && (

@@ -26,7 +26,6 @@ export interface CollectBubbleProps {
 
 const BUBBLE_WIDTH = 300;
 const VIEWPORT_MARGIN = 8;
-const NARROW_QUERY = 720;
 const TAG_LIMIT = 5;
 const TAG_MAX_CHARS = 24;
 
@@ -68,7 +67,7 @@ function validate(tags: string[]): string | null {
 
 /**
  * 收藏 / 编辑标签气泡。用 portal 挂到 body，避免被字幕列表的
- * `overflow: auto` 裁掉。窄屏改为底部浮层。
+ * `overflow: auto` 裁掉。
  */
 export function CollectBubble({
   anchor,
@@ -85,7 +84,6 @@ export function CollectBubble({
   const [value, setValue] = useState(initialTags.join(", "));
   const [error, setError] = useState<string | null>(null);
   const [pos, setPos] = useState<{ left: number; top: number } | null>(null);
-  const [sheet, setSheet] = useState(false);
 
   const tags = useMemo(() => parseTags(value), [value]);
 
@@ -96,12 +94,6 @@ export function CollectBubble({
       return;
     }
     const margin = VIEWPORT_MARGIN;
-    if (window.innerWidth <= NARROW_QUERY) {
-      setSheet(true);
-      setPos(null);
-      return;
-    }
-    setSheet(false);
     const rect = anchor.getBoundingClientRect();
     const width = element.offsetWidth || BUBBLE_WIDTH;
     const height = element.offsetHeight;
@@ -168,14 +160,8 @@ export function CollectBubble({
   return createPortal(
     <div
       ref={bubbleRef}
-      className={`collect-bubble${sheet ? " is-sheet" : ""}`}
-      style={
-        sheet
-          ? undefined
-          : pos
-            ? { left: pos.left, top: pos.top }
-            : { visibility: "hidden" }
-      }
+      className="collect-bubble"
+      style={pos ? { left: pos.left, top: pos.top } : { visibility: "hidden" }}
       role="dialog"
       aria-label={isEdit ? "编辑收藏标签" : "收藏句子"}
     >

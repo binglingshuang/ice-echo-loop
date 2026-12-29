@@ -214,7 +214,7 @@ export function Sidebar({ route }: SidebarProps) {
         <div className="meter">
           <i style={{ width: "0%" }} />
         </div>
-        <p>素材只保存在本机，手机与电脑互不同步。</p>
+        <p>素材只保存在本机，不上传、不联网。</p>
       </div>
 
       <ConfirmDialog
